@@ -95,6 +95,22 @@ pub(crate) const RUNNERS: &[(&str, &[&str])] = &[
     ("do", &[]),
     ("coproc", &[]),
     ("flock", &["-w", "--timeout", "-E", "--conflict-exit-code"]),
+    ("nsenter", &["-t", "--target", "-N", "--net-socket", "-W", "--wdns"]),
+    (
+        "unshare",
+        &[
+            "--map-user",
+            "--map-group",
+            "--setuid",
+            "--setgid",
+            "--propagation",
+            "--root",
+            "--wd",
+            "--kill-child",
+            "--monotonic",
+            "--boottime",
+        ],
+    ),
     // Multi-call binaries run the applet named after them.
     ("busybox", &[]),
     ("toybox", &[]),

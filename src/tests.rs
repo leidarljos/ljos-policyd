@@ -2697,3 +2697,41 @@ fn a_pack_refusal_that_only_asks_for_uv_is_answered_with_the_uv_line() {
         allow_annotation("python requires uv run + PEP 723")
     );
 }
+
+#[test]
+fn broadcast_session_kills_deny_and_targeted_signals_allow() {
+    let root = std::path::Path::new("/tmp");
+    let check = |line: &str| check_shell_in(&shell_words(line), root, 0);
+    for bad in [
+        "nsenter --preserve-credentials --user -t 2029514 sh -c 'kill -TERM -1'",
+        "nsenter --user -t 2029514 pkill tailscaled",
+        "kill -TERM -1",
+        "kill -9 -1",
+        "kill -- -1",
+        "kill -1",
+        "killall5 -15",
+        "loginctl terminate-user rgoswami",
+        "systemctl --user exit",
+    ] {
+        let c = check(bad);
+        assert_eq!(c.decision, Decision::Deny, "{bad}: {}", c.token);
+        assert_eq!(c.token, "session-kill", "{bad}");
+        assert_eq!(
+            v(&["sh", "-c", bad]),
+            allow_annotation("session-kill"),
+            "{bad}"
+        );
+    }
+    for ok in [
+        "kill -0 12345",
+        "kill -TERM 12345",
+        "kill -1 12345",
+        "kill -l",
+        "pkill -9 -P 12345",
+        "nsenter --user --pid -t 2029514 pkill tailscaled",
+    ] {
+        let c = check(ok);
+        assert_eq!(c.decision, Decision::Allow, "{ok}: {}", c.token);
+        assert_eq!(v(&["sh", "-c", ok]), "allow", "{ok}");
+    }
+}

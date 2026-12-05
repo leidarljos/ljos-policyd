@@ -383,6 +383,9 @@ fn host_argv_rules(argv: &[String], moved: bool, bound: &Scratch) -> Checked {
     let mask = rule_mask(argv);
     let mut notes: Vec<String> = Vec::new();
     // Irreversible hits deny. Everything else is a warning.
+    if harm::session_kill(argv) {
+        return deny_shell(PolicyReason::ShellDangerousRunner, "session-kill");
+    }
     if mask & RULE_REMOTE != 0 && remote_exec(argv) {
         return deny_shell(PolicyReason::ShellRemoteExec, "curl-pipe-shell");
     }
