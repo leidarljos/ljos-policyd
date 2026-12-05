@@ -325,7 +325,7 @@ fn a_download_piped_to_python_warns() {
 fn naming_a_download_tool_and_a_shell_runs_nothing_fetched() {
     for argv in [
         &["git", "fetch", "origin"][..],
-        &["git", "fetch", "rg.terra:repo", "main"],
+        &["git", "fetch", "builder.example:repo", "main"],
         &["bash", "build.sh", "--fetch"],
         &["rg", "-n", "curl|wget|pipe|shell", "src/lib.rs"],
         &[
