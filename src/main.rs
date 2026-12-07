@@ -31,6 +31,7 @@ fn usage() {
 }
 
 fn main() {
+    ljos_policyd::enable_inline_phronesis();
     process::exit(enter());
 }
 

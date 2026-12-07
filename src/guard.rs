@@ -62,7 +62,7 @@ fn script_writer(w: &str) -> bool {
 
 /// A word that could name a seat file once `~` and `$HOME` are expanded.
 /// A long script that never says so skips the path walk.
-fn seat_marker(w: &str) -> bool {
+fn seat_marker(w: &str, config_name: Option<&str>) -> bool {
     if w.contains('~')
         || w.contains("HOME")
         || w.contains("XDG_")
@@ -76,8 +76,8 @@ fn seat_marker(w: &str) -> bool {
     {
         return true;
     }
-    if let Some(name) = policyd_config().and_then(|p| p.rsplit('/').next().map(str::to_string)) {
-        if !name.is_empty() && w.contains(&name) {
+    if let Some(name) = config_name {
+        if !name.is_empty() && w.contains(name) {
             return true;
         }
     }
@@ -90,13 +90,14 @@ fn seat_marker(w: &str) -> bool {
 
 fn may_touch_seat(argv: &[String], cwd: Option<&str>) -> bool {
     let config = policyd_config();
+    let config_name = config.as_deref().and_then(|p| p.rsplit('/').next());
     let mut writer = false;
     let mut marker = false;
     let mut has_heredoc = false;
     for w in argv {
         writer |= guard_writer(w);
         has_heredoc |= heredoc_operator(w).is_some();
-        marker |= seat_marker(w)
+        marker |= seat_marker(w, config_name)
             || config
                 .as_deref()
                 .is_some_and(|c| names_config(w, c, argv, cwd));
@@ -107,7 +108,7 @@ fn may_touch_seat(argv: &[String], cwd: Option<&str>) -> bool {
     if writer
         && has_heredoc
         && any_heredoc_body(|body| {
-            seat_marker(body)
+            seat_marker(body, config_name)
                 || config
                     .as_deref()
                     .is_some_and(|c| names_config(body, c, argv, cwd))

@@ -49,7 +49,7 @@ pub use deny_log::{deny_log_path, replay_argv, set_thread_deny_log};
 
 pub use open::{allow_annotation, default_consent_path, fault, judge_bytes, missing_tool, Context};
 
-pub use seat::{code_name, token_for};
+pub use seat::{code_name, enable_inline_phronesis, token_for};
 
 pub use envelope::{check_mail_argv, check_mail_bytes, MailReason, MailVerdict, MAIL_MESSAGE_MAX};
 
@@ -218,11 +218,8 @@ fn check_with_logged(argv: &[String], ctx: &open::Context, log: bool) -> Checked
         Ok(true) => return open::allow_checked("fail-open", "parse failure"),
         Ok(false) => {}
     }
-    let owned = argv.to_vec();
-    let logged = owned.clone();
-    let ctx = ctx.clone();
-    let checked = open::bounded(move || {
-        let owned = elide_c_scripts(&owned);
+    let checked = open::bounded(|| {
+        let owned = elide_c_scripts(argv);
         let cwd = std::env::current_dir().unwrap_or_default();
         SPELLED.with(|s| s.borrow_mut().clear());
         start_line(&owned);
@@ -233,11 +230,11 @@ fn check_with_logged(argv: &[String], ctx: &open::Context, log: bool) -> Checked
         });
         bump_spell_gen();
         let raw = check_shell_in(&owned, &cwd, 0);
-        open::publish(&owned, raw, &ctx)
+        open::publish(&owned, raw, ctx)
     });
     if log && checked.decision == Decision::Deny {
         let wrote = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            log_deny(&logged, checked.token.as_ref())
+            log_deny(argv, checked.token.as_ref())
         }));
         match wrote {
             Err(_) => return open::allow_checked("fail-open", "log_deny"),

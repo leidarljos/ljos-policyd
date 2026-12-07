@@ -54,9 +54,13 @@ extern "C" {
 }
 
 #[cfg(has_phronesis)]
-fn host_agent_hex() -> String {
-    format!("{:016x}{:016x}", 0u64, HOST_AGENT_LO)
-}
+const _: () = assert!(HOST_AGENT_LO == 1);
+
+#[cfg(has_phronesis)]
+const HOST_AGENT_HEX_C: &std::ffi::CStr = c"00000000000000000000000000000001";
+
+#[cfg(has_phronesis)]
+const SEAT_MODE_C: &std::ffi::CStr = c"seat";
 
 /// Which embedded entry the seat loads: `shell.janet`, the default law, or
 /// `seat.janet` (the default law plus package and Python rules) when
@@ -69,24 +73,12 @@ fn embedded_entry() -> &'static str {
     }
 }
 
-/// FNV-1a: names the directories the pack and each workspace use.
+/// FNV-1a: names the directories each workspace uses.
 #[cfg(has_phronesis)]
 fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
     })
-}
-
-/// The hash of the embedded pack, naming the directory it unpacks to.
-#[cfg(has_phronesis)]
-fn pack_hash() -> u64 {
-    let mut all = Vec::new();
-    for (name, body) in embedded::PACK {
-        all.extend_from_slice(name.as_bytes());
-        all.push(0);
-        all.extend_from_slice(body);
-    }
-    fnv1a(&all)
 }
 
 /// True when every embedded file sits under `policy` byte for byte.
@@ -153,15 +145,19 @@ fn unique_pack_tmp(root: &std::path::Path, name: &str) -> std::path::PathBuf {
 /// removed: another check may be reading it.
 #[cfg(has_phronesis)]
 fn unpack_pack(root: &std::path::Path) -> Option<std::path::PathBuf> {
-    let name = format!("pack-{:016x}", pack_hash());
+    let name = format!("pack-{:016x}", embedded::PACK_HASH);
     let prefix = root.join(&name);
+    let ready = prefix.join(".ready");
+    if ready.is_file() {
+        return Some(prefix);
+    }
     let rel = std::path::Path::new("share/phronesis/policy");
     let policy = prefix.join(rel);
     if pack_matches(&policy) {
         return Some(prefix);
     }
     let _lock = PackSwapLock::acquire(root)?;
-    if pack_matches(&policy) {
+    if ready.is_file() || pack_matches(&policy) {
         return Some(prefix);
     }
     let tmp = unique_pack_tmp(root, &name);
@@ -176,10 +172,14 @@ fn unpack_pack(root: &std::path::Path) -> Option<std::path::PathBuf> {
             return None;
         }
     }
+    if std::fs::write(tmp.join(".ready"), b"1").is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return None;
+    }
     // A pack of this hash may have appeared while the private copy was
     // written. Keep that one; do not replace a directory a check may be
     // reading.
-    if pack_matches(&policy) {
+    if ready.is_file() || pack_matches(&policy) {
         let _ = std::fs::remove_dir_all(&tmp);
         return Some(prefix);
     }
@@ -188,7 +188,7 @@ fn unpack_pack(root: &std::path::Path) -> Option<std::path::PathBuf> {
     if std::fs::rename(&tmp, &prefix).is_err() {
         let _ = std::fs::remove_dir_all(&tmp);
     }
-    pack_matches(&policy).then_some(prefix)
+    (ready.is_file() || pack_matches(&policy)).then_some(prefix)
 }
 
 /// Point phronesis at the embedded pack, unless the caller named a pack
@@ -235,11 +235,12 @@ fn seat_dirs(
     Some((root, state, runtime))
 }
 
-/// A phronesis supervisor bound to the workspace for one hooked line.
+/// A phronesis supervisor bound to a workspace. Cached on the phronesis
+/// thread so repeated checks in one process reuse the open supervisor and
+/// Janet VM without re-opening or re-binding on every argv.
 #[cfg(has_phronesis)]
 pub(crate) struct Seat {
     sup: *mut Supervisor,
-    cwd: std::ffi::CString,
 }
 
 #[cfg(has_phronesis)]
@@ -249,6 +250,17 @@ impl Drop for Seat {
             unsafe { phronesis_supervisor_close(self.sup) };
         }
     }
+}
+
+#[cfg(has_phronesis)]
+static INLINE_PHRONESIS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Run phronesis checks directly on the calling thread instead of
+/// dispatching to a dedicated worker thread. Safe only for single-threaded
+/// CLI binaries where every check executes on the main thread.
+pub fn enable_inline_phronesis() {
+    #[cfg(has_phronesis)]
+    INLINE_PHRONESIS.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The code's name as the schema spells it, in kebab case.
@@ -339,22 +351,24 @@ fn pack_load_failed(code: PolicyReason) -> bool {
 }
 
 #[cfg(has_phronesis)]
+#[derive(PartialEq, Eq)]
+struct SeatKey {
+    ws: String,
+    root: std::path::PathBuf,
+    pack_env: Option<std::ffi::OsString>,
+    janet_pack_env: Option<std::ffi::OsString>,
+    state_dev: u64,
+    state_ino: u64,
+}
+
+#[cfg(has_phronesis)]
 impl Seat {
-    fn open() -> Result<Self, Checked> {
-        let cwd = std::env::current_dir()
-            .ok()
-            .and_then(|p| p.to_str().map(str::to_string))
-            .filter(|s| s.starts_with('/'))
-            .unwrap_or_else(|| "/".into());
+    fn open_for(
+        ws: &str,
+        state: &std::path::Path,
+        runtime: &std::path::Path,
+    ) -> Result<Self, Checked> {
         let fail = || refused("phronesis: seat could not open");
-        let ws = std::env::var("PHRONESIS_WORKSPACE")
-            .ok()
-            .filter(|s| s.starts_with('/'))
-            .unwrap_or_else(|| cwd.clone());
-        let (root, state, runtime) = seat_dirs(&ws).ok_or_else(fail)?;
-        if !ensure_pack_env(&root) {
-            return Err(refused("pack-unavailable"));
-        }
         let state_c =
             std::ffi::CString::new(state.to_string_lossy().as_bytes()).map_err(|_| fail())?;
         let runtime_c =
@@ -365,15 +379,16 @@ impl Seat {
         if rc != 0 || sup.is_null() {
             return Err(fail());
         }
-        let seat = Seat {
-            sup,
-            cwd: std::ffi::CString::new(cwd.as_str()).map_err(|_| fail())?,
-        };
-        let hex = std::ffi::CString::new(host_agent_hex()).map_err(|_| fail())?;
-        let mode = std::ffi::CString::new("seat").map_err(|_| fail())?;
+        let seat = Seat { sup };
         let ws_c = std::ffi::CString::new(ws).map_err(|_| fail())?;
         let mut brc = unsafe {
-            phronesis_supervisor_bind(seat.sup, hex.as_ptr(), mode.as_ptr(), ws_c.as_ptr(), 0)
+            phronesis_supervisor_bind(
+                seat.sup,
+                HOST_AGENT_HEX_C.as_ptr(),
+                SEAT_MODE_C.as_ptr(),
+                ws_c.as_ptr(),
+                0,
+            )
         };
         // Several checks in one workspace bind one slot. phronesis writes it
         // through a shared temporary name, so a torn read comes back as
@@ -387,7 +402,13 @@ impl Seat {
             let pause = 200 + (u64::from(std::process::id()) % 32) * 50 + tries * 100;
             std::thread::sleep(std::time::Duration::from_micros(pause));
             brc = unsafe {
-                phronesis_supervisor_bind(seat.sup, hex.as_ptr(), mode.as_ptr(), ws_c.as_ptr(), 0)
+                phronesis_supervisor_bind(
+                    seat.sup,
+                    HOST_AGENT_HEX_C.as_ptr(),
+                    SEAT_MODE_C.as_ptr(),
+                    ws_c.as_ptr(),
+                    0,
+                )
             };
             tries += 1;
         }
@@ -398,22 +419,22 @@ impl Seat {
     }
 
     /// One argv through the pack, with the decision's reason text kept.
-    fn check(&self, argv: &[String]) -> Checked {
+    fn check(&self, argv: &[String], cwd: &std::ffi::CStr) -> Checked {
         let fail = || refused("phronesis: no decision");
-        let c_args: Vec<std::ffi::CString> = argv
+        let c_args: Vec<Option<std::ffi::CString>> = argv
             .iter()
-            .map(|a| {
-                std::ffi::CString::new(a.as_str())
-                    .unwrap_or_else(|_| std::ffi::CString::new("").unwrap())
-            })
+            .map(|a| std::ffi::CString::new(a.as_str()).ok())
             .collect();
-        let ptrs: Vec<*const libc::c_char> = c_args.iter().map(|c| c.as_ptr()).collect();
+        let ptrs: Vec<*const libc::c_char> = c_args
+            .iter()
+            .map(|c| c.as_deref().unwrap_or(c"").as_ptr())
+            .collect();
         let mut out: *mut u8 = std::ptr::null_mut();
         let mut out_len: usize = 0;
         let crc = unsafe {
             ljos_phronesis_check_shell(
                 self.sup,
-                self.cwd.as_ptr(),
+                cwd.as_ptr(),
                 ptrs.as_ptr(),
                 ptrs.len() as libc::c_int,
                 &mut out,
@@ -474,11 +495,18 @@ impl Seat {
     /// [`host_argv_table_at`]. `parent` is the scratch that walk has
     /// already recorded, so `rm -rf "$tmp"` inside a trap still names the
     /// temp the assignment made.
-    fn check_at(&self, argv: &[String], depth: usize, parent: &Scratch, moved: bool) -> Checked {
+    fn check_at(
+        &self,
+        argv: &[String],
+        cwd: &std::ffi::CStr,
+        depth: usize,
+        parent: &Scratch,
+        moved: bool,
+    ) -> Checked {
         let mut bound = parent.clone();
         bound.observe(argv);
         let shown = argv_for_pack(argv, &bound, moved);
-        let own = self.check(&shown);
+        let own = self.check(&shown, cwd);
         if own.decision != Decision::Allow || depth >= MAX_DEPTH {
             return own;
         }
@@ -498,13 +526,70 @@ impl Seat {
             if !command_is_feeder(&expanded, i) {
                 next.fed_marks.clear();
             }
-            let c = self.check_at(&inner, depth + 1, &next, moved);
+            let c = self.check_at(&inner, cwd, depth + 1, &next, moved);
             if c.decision != Decision::Allow {
                 return c;
             }
         }
         own
     }
+}
+
+#[cfg(has_phronesis)]
+thread_local! {
+    static CACHED_SEAT: std::cell::RefCell<Option<(SeatKey, Seat)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(has_phronesis)]
+fn run_phronesis_here(argv: &[String], cwd: &std::path::Path) -> Checked {
+    use std::os::unix::fs::MetadataExt;
+
+    let fail = || refused("phronesis: seat could not open");
+    let cwd_str = cwd.to_str().filter(|s| s.starts_with('/')).unwrap_or("/");
+    let Ok(cwd_c) = std::ffi::CString::new(cwd_str) else {
+        return fail();
+    };
+    let ws = std::env::var("PHRONESIS_WORKSPACE")
+        .ok()
+        .filter(|s| s.starts_with('/'))
+        .unwrap_or_else(|| cwd_str.to_string());
+    let Some((root, state, runtime)) = seat_dirs(&ws) else {
+        return fail();
+    };
+    if !ensure_pack_env(&root) {
+        return refused("pack-unavailable");
+    }
+    let Ok(meta) = std::fs::metadata(&state) else {
+        return fail();
+    };
+    let key = SeatKey {
+        ws: ws.clone(),
+        root,
+        pack_env: std::env::var_os("LJOS_POLICYD_PACK"),
+        janet_pack_env: std::env::var_os("PHRONESIS_JANET_PACK"),
+        state_dev: meta.dev(),
+        state_ino: meta.ino(),
+    };
+    let parent = Scratch {
+        root: Some(cwd.to_path_buf()),
+        ..Scratch::default()
+    };
+    let moved = leaves_tree(argv, 0);
+    CACHED_SEAT.with(|slot| {
+        let mut cached = slot.borrow_mut();
+        let hit = cached.as_ref().is_some_and(|(k, _)| *k == key);
+        if !hit {
+            // Drop any previous supervisor before opening the replacement.
+            *cached = None;
+            match Seat::open_for(&ws, &state, &runtime) {
+                Ok(seat) => *cached = Some((key, seat)),
+                Err(c) => return c,
+            }
+        }
+        let (_, seat) = cached.as_ref().expect("seat populated");
+        seat.check_at(argv, &cwd_c, 0, &parent, moved)
+    })
 }
 
 #[cfg(has_phronesis)]
@@ -515,11 +600,15 @@ type Job = (
 );
 
 /// phronesis keeps its Janet VM in the thread that first loaded the pack,
-/// so every check in the process runs on one worker thread. The directory
-/// is the one the host already checked: a relative scratch name is a
-/// symlink only when that directory says so.
+/// so every check in the process runs on one worker thread (or directly on
+/// the main thread for single-threaded CLI invocations). The directory is
+/// the one the host already checked: a relative scratch name is a symlink
+/// only when that directory says so.
 #[cfg(has_phronesis)]
 pub(crate) fn check_shell_phronesis(argv: &[String], cwd: &std::path::Path) -> Checked {
+    if INLINE_PHRONESIS.load(std::sync::atomic::Ordering::Relaxed) {
+        return run_phronesis_here(argv, cwd);
+    }
     static WORKER: std::sync::OnceLock<Option<std::sync::mpsc::Sender<Job>>> =
         std::sync::OnceLock::new();
     let worker = WORKER.get_or_init(|| {
@@ -529,14 +618,7 @@ pub(crate) fn check_shell_phronesis(argv: &[String], cwd: &std::path::Path) -> C
             .spawn(move || {
                 for (argv, cwd, reply) in rx {
                     start_line(&argv);
-                    let parent = Scratch {
-                        root: Some(cwd),
-                        ..Scratch::default()
-                    };
-                    let c = match Seat::open() {
-                        Ok(seat) => seat.check_at(&argv, 0, &parent, leaves_tree(&argv, 0)),
-                        Err(c) => c,
-                    };
+                    let c = run_phronesis_here(&argv, &cwd);
                     let _ = reply.send(c);
                 }
             })

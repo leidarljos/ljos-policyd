@@ -186,21 +186,40 @@ fn file_redirect(cmd: &[String]) -> bool {
 
 /// A `-c` script with a quoted here-document body removed. A process
 /// substitution is left in place: `<(cmd)` and `>(cmd)` run.
-pub(crate) fn elide_c_scripts(argv: &[String]) -> Vec<String> {
+pub(crate) fn elide_c_scripts(argv: &[String]) -> std::borrow::Cow<'_, [String]> {
+    let mut needs_elide = false;
+    let mut i = 0;
+    while i < argv.len() {
+        if (argv[i] == "-c" || argv[i] == "-lc")
+            && argv.get(i + 1).is_some_and(|s| s.contains("<<"))
+        {
+            needs_elide = true;
+            break;
+        }
+        i += 1;
+    }
+    if !needs_elide {
+        return std::borrow::Cow::Borrowed(argv);
+    }
     let mut out = argv.to_vec();
     let mut i = 0;
     while i < out.len() {
         if out[i] == "-c" || out[i] == "-lc" {
             if let Some(script) = out.get(i + 1) {
-                out[i + 1] = elide_data_regions(script);
+                if script.contains("<<") {
+                    out[i + 1] = elide_data_regions(script);
+                }
             }
         }
         i += 1;
     }
-    out
+    std::borrow::Cow::Owned(out)
 }
 
 pub(crate) fn elide_data_regions(script: &str) -> String {
+    if !script.contains("<<") {
+        return script.to_string();
+    }
     let chars: Vec<char> = script.chars().collect();
     let mut out = String::new();
     let mut i = 0;

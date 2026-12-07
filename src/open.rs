@@ -94,8 +94,7 @@ fn default_consent() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    let path = base.join("ljos/consent.json");
-    path.is_file().then_some(path)
+    Some(base.join("ljos/consent.json"))
 }
 
 /// How a consent or user-allow file may be read.
@@ -444,9 +443,8 @@ fn one_piece(text: &str) -> String {
 /// not change the verdict.
 #[must_use]
 pub fn publish(argv: &[String], checked: Checked, ctx: &Context) -> Checked {
-    let person = ctx.person_tty.unwrap_or_else(person_at_terminal);
     let out = publish_rules(argv, checked, ctx);
-    annotate(out, person)
+    annotate(out, ctx.person_tty)
 }
 
 fn publish_rules(argv: &[String], checked: Checked, ctx: &Context) -> Checked {
@@ -476,12 +474,12 @@ fn publish_rules(argv: &[String], checked: Checked, ctx: &Context) -> Checked {
     checked
 }
 
-fn annotate(checked: Checked, person: bool) -> Checked {
-    if !person {
-        return checked;
-    }
+fn annotate(checked: Checked, person_tty: Option<bool>) -> Checked {
     let token = checked.token.as_ref();
     if token.is_empty() || token == "allow" {
+        return checked;
+    }
+    if !person_tty.unwrap_or_else(person_at_terminal) {
         return checked;
     }
     Checked {
@@ -1382,21 +1380,23 @@ fn git_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
 #[must_use]
 pub fn person_at_terminal() -> bool {
     let self_pid = std::process::id();
-    let mut pid = match ppid(self_pid) {
-        Some(next) if next != 0 && next != self_pid => next,
+    let mut pid = match proc_comm_and_ppid(self_pid) {
+        Some((_, next)) if next != 0 && next != self_pid => next,
         _ => return false,
     };
     for _ in 0..64 {
-        let comm = read_proc(&format!("/proc/{pid}/comm")).unwrap_or_default();
-        let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if ancestor_is_person(&[&comm, &exe]) {
-            return true;
-        }
-        let Some(next) = ppid(pid) else {
+        let Some((comm, next)) = proc_comm_and_ppid(pid) else {
             break;
         };
+        if term_name(comm.trim()) {
+            return true;
+        }
+        if let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) {
+            let exe_s = exe.to_string_lossy();
+            if term_name(exe_s.trim()) {
+                return true;
+            }
+        }
         if next == 0 || next == pid {
             break;
         }
@@ -1406,6 +1406,7 @@ pub fn person_at_terminal() -> bool {
 }
 
 /// `names` are parent comm and exe values, one process name each.
+#[cfg(test)]
 #[must_use]
 pub fn ancestor_is_person(names: &[&str]) -> bool {
     names.iter().any(|raw| {
@@ -1459,20 +1460,19 @@ fn term_name(name: &str) -> bool {
         .any(|known| name == *known || (name.len() >= 15 && known.starts_with(name)))
 }
 
-fn read_proc(path: &str) -> Option<String> {
-    std::fs::read(path)
-        .ok()
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-}
-
-fn ppid(pid: u32) -> Option<u32> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("PPid:") {
-            return rest.trim().parse().ok();
-        }
+fn proc_comm_and_ppid(pid: u32) -> Option<(String, u32)> {
+    let bytes = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let open = text.find('(')?;
+    let close = text.rfind(')')?;
+    if close <= open {
+        return None;
     }
-    None
+    let comm = text[open + 1..close].to_string();
+    let mut rest = text[close + 1..].split_whitespace();
+    let _state = rest.next()?;
+    let ppid: u32 = rest.next()?.parse().ok()?;
+    Some((comm, ppid))
 }
 
 /// The binary is not there, or the config the caller named is not there.
