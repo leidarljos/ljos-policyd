@@ -925,7 +925,8 @@ fn command_guard_hit(
             inline_program(&run)
                 .map(|code| inline_written_paths_for(head, unquote(code)))
                 .or_else(|| {
-                    python_heredoc_body(&owned_cmd).map(|body| inline_written_paths_for(head, &body))
+                    python_heredoc_body(&owned_cmd)
+                        .map(|body| inline_written_paths_for(head, &body))
                 })
                 .unwrap_or_default()
         }

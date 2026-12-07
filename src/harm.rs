@@ -1106,7 +1106,10 @@ fn nsenter_user_without_pid_kills(cmd: &[&str]) -> bool {
                 let iowned: Vec<String> = ic.iter().map(|s| (*s).to_string()).collect();
                 let (irun, _) = super::unwrap_wrappers(&iowned);
                 if irun.first().is_some_and(|h| {
-                    matches!(base_of(h), "kill" | "pkill" | "killall" | "skill" | "killall5")
+                    matches!(
+                        base_of(h),
+                        "kill" | "pkill" | "killall" | "skill" | "killall5"
+                    )
                 }) {
                     return true;
                 }
@@ -1128,11 +1131,7 @@ fn kill_targets_minus_one(cmd: &[String]) -> bool {
                 i += 1;
                 continue;
             }
-            if w == "-l"
-                || w == "-L"
-                || w == "--list"
-                || w == "--table"
-                || w.starts_with("--list=")
+            if w == "-l" || w == "-L" || w == "--list" || w == "--table" || w.starts_with("--list=")
             {
                 return false;
             }
@@ -1192,5 +1191,8 @@ fn systemctl_exits_user(cmd: &[String]) -> bool {
     }
     matches!(sub, Some("exit"))
         || (matches!(sub, Some("isolate" | "start"))
-            && matches!(arg, Some("exit.target" | "shutdown.target" | "systemd-exit.service")))
+            && matches!(
+                arg,
+                Some("exit.target" | "shutdown.target" | "systemd-exit.service")
+            ))
 }

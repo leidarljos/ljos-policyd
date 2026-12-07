@@ -23,7 +23,9 @@ const CAPNP_STDIN_MAX: u64 = 4 * 1024 * 1024;
 
 fn usage() {
     eprintln!("usage: ljos-policyd check|exec|capnp|version -- argv...");
-    eprintln!("usage: ljos-policyd capnp [--user-allow PAT] [--config PATH] [--stdin | -- argv...]");
+    eprintln!(
+        "usage: ljos-policyd capnp [--user-allow PAT] [--config PATH] [--stdin | -- argv...]"
+    );
     eprintln!("usage: ljos-policyd check-mail --config PATH [--argv [--] RECIPIENT...]");
     eprintln!("usage: ljos-policyd replay [DENY_LOG]");
 }

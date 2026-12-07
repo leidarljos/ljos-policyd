@@ -2854,7 +2854,9 @@ fn capnp_verdict_and_shell_check_round_trip() {
     let warn_dec = decode_decision(&warn_bytes).expect("decode warn");
     assert_eq!(warn_dec.decision, Decision::Allow);
     assert!(
-        warn_dec.verdict_line().starts_with("allow\twarn\tgit-branch-delete"),
+        warn_dec
+            .verdict_line()
+            .starts_with("allow\twarn\tgit-branch-delete"),
         "{}",
         warn_dec.verdict_line()
     );
@@ -2864,7 +2866,9 @@ fn capnp_verdict_and_shell_check_round_trip() {
     let deny_dec = decode_decision(&deny_bytes).expect("decode deny");
     assert_eq!(deny_dec.decision, Decision::Deny);
     assert!(
-        deny_dec.verdict_line().starts_with("deny\tgit-branch-delete"),
+        deny_dec
+            .verdict_line()
+            .starts_with("deny\tgit-branch-delete"),
         "{}",
         deny_dec.verdict_line()
     );
