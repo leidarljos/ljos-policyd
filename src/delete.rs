@@ -4,7 +4,8 @@
 use super::{
     base_of, command_parts, command_sets_ifs, commands, harm, inline_program, interpreter_flag,
     is_assignment, is_name, is_redirection, lexical_norm, opaque_bound, path_in_work, phase,
-    quoted_strings, shell_words, shown_temp_reads, temp_fed_marks, under_tmp, unquote,
+    python_heredoc_body, quoted_strings, shell_words, shown_temp_reads, temp_fed_marks, under_tmp,
+    unquote,
 };
 
 /// An inline program that deletes a tree recursively outside `/tmp`:
@@ -12,14 +13,20 @@ use super::{
 /// `FileUtils.rm_rf`/`rm_r`, Perl's `remove_tree`/`rmtree`.
 pub(crate) fn interpreter_rmtree(argv: &[String]) -> bool {
     if !argv.iter().any(|w| {
-        w.split(char::is_whitespace)
-            .any(|p| !p.is_empty() && interpreter_flag(base_of(p)).is_some())
+        w.split(char::is_whitespace).any(|p| {
+            let b = base_of(p);
+            !p.is_empty()
+                && (interpreter_flag(b).is_some()
+                    || b.starts_with("python")
+                    || b.starts_with("pypy"))
+        })
     }) {
         return false;
     }
     commands(argv).iter().any(|cmd| {
         let owned: Vec<String> = cmd.iter().map(|s| (*s).to_string()).collect();
-        let Some(code) = inline_program(&owned) else {
+        let heredoc = python_heredoc_body(&owned);
+        let Some(code) = inline_program(&owned).or(heredoc.as_deref()) else {
             return false;
         };
         let mut hit = false;

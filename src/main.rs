@@ -6,7 +6,10 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{self, Command};
 
-use ljos_policyd::{check_mail_argv, check_shell, encode_decision, MAIL_MESSAGE_MAX};
+use ljos_policyd::{
+    check_mail_argv, check_with, decode_shell_check_request, encode_fail_open, encode_verdict,
+    MAIL_MESSAGE_MAX,
+};
 
 /// Exit status when a warning blocks, and when `check-mail` or `replay`
 /// is used wrong.
@@ -15,8 +18,12 @@ use ljos_policyd::{check_mail_argv, check_shell, encode_decision, MAIL_MESSAGE_M
 /// The same status is already the usage error for a missing config.
 const BLOCKED: i32 = 2;
 
+/// Maximum Cap'n `ShellCheck` stdin message size (4 MiB).
+const CAPNP_STDIN_MAX: u64 = 4 * 1024 * 1024;
+
 fn usage() {
     eprintln!("usage: ljos-policyd check|exec|capnp|version -- argv...");
+    eprintln!("usage: ljos-policyd capnp [--user-allow PAT] [--config PATH] [--stdin | -- argv...]");
     eprintln!("usage: ljos-policyd check-mail --config PATH [--argv [--] RECIPIENT...]");
     eprintln!("usage: ljos-policyd replay [DENY_LOG]");
 }
@@ -25,20 +32,36 @@ fn main() {
     process::exit(enter());
 }
 
+fn is_capnp_invocation() -> bool {
+    env::args().nth(1).as_deref() == Some("capnp")
+}
+
 /// The process entry. A panic, a parse error, a missing rules file, or an
-/// I/O failure inside the check prints `allow` and exits 0.
+/// I/O failure inside the check prints `allow` (or emits a fail-open Cap'n
+/// `PolicyDecision` for `capnp`) and exits 0.
 fn enter() -> i32 {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
         Ok(code) => code,
         Err(_) => {
-            println!("allow\tfail-open\tmain");
-            0
+            if is_capnp_invocation() {
+                capnp_fail_open("main")
+            } else {
+                println!("allow\tfail-open\tmain");
+                0
+            }
         }
     }
 }
 
 fn allow_open(reason: &str) -> i32 {
     println!("allow\tfail-open\t{reason}");
+    0
+}
+
+fn capnp_fail_open(reason: &str) -> i32 {
+    if let Ok(bytes) = encode_fail_open(reason) {
+        let _ = io::stdout().write_all(&bytes);
+    }
     0
 }
 
@@ -91,15 +114,45 @@ fn run() -> i32 {
             return 0;
         }
         "capnp" => {
-            let c = check_shell(&args);
-            let bytes = match encode_decision(&c) {
-                Ok(bytes) => bytes,
-                Err(_) => return allow_open("internal error"),
+            let (rules, config, argv) =
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| user_allows(&args)))
+                {
+                    Ok(parsed) => parsed,
+                    Err(_) => return capnp_fail_open("user_allows"),
+                };
+            let argv = if argv.len() == 1 && argv[0] == "--stdin" {
+                let mut buf = Vec::new();
+                if io::stdin()
+                    .take(CAPNP_STDIN_MAX + 1)
+                    .read_to_end(&mut buf)
+                    .is_err()
+                    || buf.len() as u64 > CAPNP_STDIN_MAX
+                {
+                    return capnp_fail_open("stdin io");
+                }
+                match decode_shell_check_request(&buf) {
+                    Ok((argv, _cwd)) => argv,
+                    Err(_) => return capnp_fail_open("capnp parse"),
+                }
+            } else {
+                argv
+            };
+            let mut ctx = ljos_policyd::Context::from_env();
+            ctx.user_allow.extend(rules);
+            if config.is_some() {
+                ctx.config_path = config;
+            }
+            probe_configured_daemon();
+            let c = check_with(&argv, &ctx);
+            let block = ctx.config_path.as_deref().is_some_and(blocks_on_warning);
+            let (bytes, blocked) = match encode_verdict(&argv, &c, block) {
+                Ok(out) => out,
+                Err(_) => return capnp_fail_open("internal error"),
             };
             if io::stdout().write_all(&bytes).is_err() {
-                return allow_open("io");
+                return capnp_fail_open("io");
             }
-            return 0;
+            return if blocked { BLOCKED } else { 0 };
         }
         "exec" => return exec_verb(&args),
         "check-mail" => {

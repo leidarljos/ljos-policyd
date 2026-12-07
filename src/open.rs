@@ -684,13 +684,55 @@ fn same_repo(left: &str, right: &str) -> bool {
 
 fn repo_key(text: &str) -> String {
     let text = text.trim().trim_end_matches('/');
-    let text = match text.split_once("://") {
-        Some((scheme, rest)) => match rest.split_once('@') {
-            Some((_, host)) => format!("{scheme}://{host}"),
-            None => text.to_string(),
-        },
-        None => text.to_string(),
-    };
+    if let Some((scheme, rest)) = text.split_once("://") {
+        let (authority, path) = match rest.find('/') {
+            Some(i) => (&rest[..i], &rest[i + 1..]),
+            None => (rest, ""),
+        };
+        let host = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, h)| h)
+            .to_ascii_lowercase();
+        let path = path.trim_end_matches('/').trim_end_matches(".git");
+        if matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "https" | "http" | "ssh" | "git"
+        ) {
+            return if path.is_empty() {
+                host
+            } else {
+                format!("{host}/{path}")
+            };
+        }
+        return if path.is_empty() {
+            format!("{scheme}://{host}")
+        } else {
+            format!("{scheme}://{host}/{path}")
+        };
+    }
+    // SCP-like SSH remote syntax: `[user@]host:path` (e.g. `git@github.com:org/repo.git`).
+    if let Some((lhs, rhs)) = text.split_once(':') {
+        if !lhs.is_empty()
+            && !lhs.contains('/')
+            && !lhs.chars().any(char::is_whitespace)
+            && !rhs.starts_with("//")
+            && lhs.contains('@')
+        {
+            let host = lhs
+                .rsplit_once('@')
+                .map_or(lhs, |(_, h)| h)
+                .to_ascii_lowercase();
+            let path = rhs
+                .trim_start_matches('/')
+                .trim_end_matches('/')
+                .trim_end_matches(".git");
+            return if path.is_empty() {
+                host
+            } else {
+                format!("{host}/{path}")
+            };
+        }
+    }
     text.trim_end_matches(".git").to_string()
 }
 
@@ -1760,5 +1802,21 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].action, "git-force-push");
         assert_eq!(rows[0].git_ref, "refs/heads/main");
+        assert!(same_repo(
+            "https://github.com/leidarljos/ljos-policyd.git",
+            "git@github.com:leidarljos/ljos-policyd.git"
+        ));
+        assert!(same_repo(
+            "ssh://git@github.com/leidarljos/ljos-policyd",
+            "https://GitHub.com/leidarljos/ljos-policyd.git/"
+        ));
+        assert!(!same_repo(
+            "file:///github.com/leidarljos/ljos-policyd",
+            "https://github.com/leidarljos/ljos-policyd"
+        ));
+        assert!(!same_repo(
+            "https://example.test/org/@pkg",
+            "https://other.test/org/@pkg"
+        ));
     }
 }
