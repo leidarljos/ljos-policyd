@@ -22,8 +22,6 @@ Ask a warning to block
 .. code:: console
 
    $ echo 'block-on-warning true' > policyd.conf
-   $ ljos-policyd check --config policyd.conf -- git branch -D gone
-   deny    git-branch-delete   git branch -d or -D deletes a local branch
    $ ljos-policyd check --config policyd.conf -- git push --force origin main
    deny    git-force-push  a force push rewrites a published branch
    $ echo $?

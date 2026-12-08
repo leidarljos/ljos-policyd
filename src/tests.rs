@@ -364,7 +364,7 @@ fn a_download_piped_to_python_warns() {
 fn naming_a_download_tool_and_a_shell_runs_nothing_fetched() {
     for argv in [
         &["git", "fetch", "origin"][..],
-        &["git", "fetch", "rg.terra:repo", "main"],
+        &["git", "fetch", "builder.example:repo", "main"],
         &["bash", "build.sh", "--fetch"],
         &["rg", "-n", "curl|wget|pipe|shell", "src/lib.rs"],
         &[
@@ -2759,4 +2759,193 @@ fn a_pack_refusal_that_only_asks_for_uv_is_answered_with_the_uv_line() {
         verdict_line(&words(&["python", "x.py"]), &other),
         allow_annotation("python requires uv run + PEP 723")
     );
+}
+
+#[test]
+fn broadcast_session_kills_deny_and_targeted_signals_allow() {
+    let root = std::path::Path::new("/tmp");
+    let check = |line: &str| check_shell_in(&shell_words(line), root);
+    for bad in [
+        "nsenter --preserve-credentials --user -t 2029514 sh -c 'kill -TERM -1'",
+        "nsenter --user -t 2029514 pkill tailscaled",
+        "kill -TERM -1",
+        "kill -9 -1",
+        "kill -- -1",
+        "kill -1",
+        "killall5 -15",
+        "loginctl terminate-user rgoswami",
+        "systemctl --user exit",
+    ] {
+        let c = check(bad);
+        assert_eq!(c.decision, Decision::Deny, "{bad}: {}", c.token);
+        assert_eq!(c.token, "session-kill", "{bad}");
+        assert_eq!(
+            v(&["sh", "-c", bad]),
+            allow_annotation("session-kill"),
+            "{bad}"
+        );
+    }
+    for ok in [
+        "kill -0 12345",
+        "kill -TERM 12345",
+        "kill -1 12345",
+        "kill -l",
+        "pkill -9 -P 12345",
+        "nsenter --user --pid -t 2029514 pkill tailscaled",
+    ] {
+        let c = check(ok);
+        assert_eq!(c.decision, Decision::Allow, "{ok}: {}", c.token);
+        assert_eq!(v(&["sh", "-c", ok]), "allow", "{ok}");
+    }
+}
+
+#[test]
+fn authorized_patch_and_git_apply_data_are_not_misclassified_as_shell_writes() {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/ubuntu".into());
+    let cfg = format!("{home}/.config/ljos/sample.diff");
+    let hooks = format!("{home}/.cursor/hooks.json");
+    let gitcfg = format!("{home}/.gitconfig");
+
+    for ok in [
+        format!("patch -p1 -i {cfg}"),
+        format!("patch -p 1 -F 3 -i {cfg}"),
+        format!("patch -p1 src/lib.rs {cfg}"),
+        format!("patch --dry-run -p1 -d {home}/.cursor < fix.diff"),
+        "patch -p1 -o - < fix.diff".to_string(),
+        format!(
+            "patch -p1 <<'EOF'\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-rm -rf /srv/x\n+echo ok > {hooks}\nEOF"
+        ),
+        format!(
+            "git apply <<'EOF'\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-cat ~/.secrets/x\n+cp a {gitcfg}\nEOF"
+        ),
+    ] {
+        assert_eq!(v(&["bash", "-c", &ok]), "allow", "{ok}");
+    }
+
+    for bad in [
+        format!("patch -p1 -d {home}/.cursor < fix.diff"),
+        format!("patch -p1 {gitcfg} < fix.diff"),
+        format!("patch -p1 -o {hooks} < fix.diff"),
+        format!("tar -xf x.tar -C {home}/.cursor"),
+    ] {
+        let got = v(&["bash", "-c", &bad]);
+        assert!(
+            got.starts_with("allow\twarn\tseat-guard-path:"),
+            "{bad} -> {got}"
+        );
+    }
+
+    let unquoted = "patch -p1 <<EOF\n$(rm -rf /srv/x)\nEOF";
+    let got = v(&["bash", "-c", unquoted]);
+    assert!(
+        got.starts_with("allow\twarn\trm-rf-outside-tmp"),
+        "{unquoted} -> {got}"
+    );
+}
+
+#[test]
+fn python_data_and_heredocs_are_not_misclassified_as_shell_writes() {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/ubuntu".into());
+    let hooks = format!("{home}/.cursor/hooks.json");
+    let gitcfg = format!("{home}/.gitconfig");
+
+    for ok in [
+        format!("python3 -c \"print(open('{gitcfg}').read())\""),
+        format!("python3 -c \"print(open('{gitcfg}', 'r').read().replace('a', 'b'))\""),
+        format!("python3 -c \"xs = []; xs.append('{hooks}'); xs.remove('{hooks}'); print(xs)\""),
+        format!("python3 -c \"import json; print(json.load(open('{hooks}')))\""),
+        format!("python3 -c \"import sys; sys.stdout.write('{gitcfg}\\n')\""),
+        format!(
+            "python3 - <<'PY'\ndef check(x: int) -> bool:\n    return x > 0\nprint('{gitcfg}')\nPY"
+        ),
+        format!(
+            "python3 - <<'PY'\ndata = ['rm -rf /srv/x', '{hooks}']\nif len(data) > 0:\n    print(data)\nPY"
+        ),
+    ] {
+        assert_eq!(v(&["bash", "-c", &ok]), "allow", "{ok}");
+    }
+
+    for bad in [
+        format!("python3 -c \"open('{hooks}', 'w').write('[]')\""),
+        format!("python3 -c \"open('{hooks}', 'w')\""),
+        format!("python3 -c \"from pathlib import Path; Path('{hooks}').write_text('[]')\""),
+        format!("python3 - <<'PY'\nopen('{hooks}', 'w').write('[]')\nPY"),
+    ] {
+        let got = v(&["bash", "-c", &bad]);
+        assert!(
+            got.starts_with("allow\twarn\tseat-guard-path:"),
+            "{bad} -> {got}"
+        );
+    }
+
+    let rmtree = "python3 - <<'PY'\nimport shutil\nshutil.rmtree('/home/u')\nPY";
+    let got = v(&["bash", "-c", rmtree]);
+    assert!(
+        got.starts_with("allow\twarn\trm-rf-outside-tmp"),
+        "{rmtree} -> {got}"
+    );
+
+    let subproc = "python3 - <<'PY'\nimport os\nos.system('rm -rf /srv/x')\nPY";
+    let got = v(&["bash", "-c", subproc]);
+    assert!(
+        got.starts_with("allow\twarn\trm-rf-outside-tmp"),
+        "{subproc} -> {got}"
+    );
+
+    let cred = "python3 - <<'PY'\nprint(open('/home/u/.ssh/id_rsa').read())\nPY";
+    let got = v(&["bash", "-c", cred]);
+    assert!(
+        got.starts_with("allow\twarn\tcredential-mention"),
+        "{cred} -> {got}"
+    );
+}
+
+#[test]
+fn capnp_verdict_and_shell_check_round_trip() {
+    let argv: Vec<String> = ["git", "branch", "-D", "gone"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let req = encode_shell_check_request(&argv, "/tmp").expect("encode request");
+    let (dec_argv, dec_cwd) = decode_shell_check_request(&req).expect("decode request");
+    assert_eq!(dec_argv, argv);
+    assert_eq!(dec_cwd, "/tmp");
+
+    let checked = check_shell_quiet(&argv);
+    let (warn_bytes, warn_blocked) = encode_verdict(&argv, &checked, false).expect("encode warn");
+    assert!(!warn_blocked);
+    let warn_dec = decode_decision(&warn_bytes).expect("decode warn");
+    assert_eq!(warn_dec.decision, Decision::Allow);
+    assert!(
+        warn_dec
+            .verdict_line()
+            .starts_with("allow\twarn\tgit-branch-delete"),
+        "{}",
+        warn_dec.verdict_line()
+    );
+
+    let (deny_bytes, deny_blocked) = encode_verdict(&argv, &checked, true).expect("encode deny");
+    assert!(deny_blocked);
+    let deny_dec = decode_decision(&deny_bytes).expect("decode deny");
+    assert_eq!(deny_dec.decision, Decision::Deny);
+    assert!(
+        deny_dec
+            .verdict_line()
+            .starts_with("deny\tgit-branch-delete"),
+        "{}",
+        deny_dec.verdict_line()
+    );
+
+    let uv = uv_law_refusal(PolicyReason::PythonRequiresUvRun);
+    let py_argv: Vec<String> = ["python3", "x.py"].into_iter().map(String::from).collect();
+    let (rw_bytes, rw_blocked) = encode_verdict(&py_argv, &uv, true).expect("encode rewrite");
+    assert!(!rw_blocked);
+    let rw_dec = decode_decision(&rw_bytes).expect("decode rewrite");
+    assert_eq!(rw_dec.decision, Decision::Allow);
+    assert_eq!(rw_dec.verdict_line(), "allow\trewrite\tuv run x.py");
+
+    let fo_bytes = encode_fail_open("internal error").expect("encode fail-open");
+    let fo_dec = decode_decision(&fo_bytes).expect("decode fail-open");
+    assert_eq!(fo_dec.decision, Decision::Allow);
+    assert_eq!(fo_dec.verdict_line(), "allow\tfail-open\tinternal error");
 }

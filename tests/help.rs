@@ -20,7 +20,9 @@ fn run(args: &[&str]) -> (i32, String, String) {
 #[test]
 fn help_prints_the_usage_lines_and_exits_0() {
     let usage = "\
-usage: ljos-policyd check|exec|capnp|version -- argv...
+usage: ljos-policyd check|exec|capnp|explain|version -- argv...
+usage: ljos-policyd capnp [--user-allow PAT] [--config PATH] [--stdin | -- argv...]
+usage: ljos-policyd explain [--json|--sarif] [--user-allow PAT] [--config PATH] -- argv...
 usage: ljos-policyd check-mail --config PATH [--argv [--] RECIPIENT...]
 usage: ljos-policyd replay [DENY_LOG]
 see the verb table in README.md
@@ -35,7 +37,15 @@ see the verb table in README.md
             .filter(|line| line.starts_with("usage: ljos-policyd"))
             .collect();
         let text = named.join("\n");
-        for name in ["check", "exec", "capnp", "check-mail", "replay", "version"] {
+        for name in [
+            "check",
+            "exec",
+            "capnp",
+            "explain",
+            "check-mail",
+            "replay",
+            "version",
+        ] {
             assert!(text.contains(name), "{verb} missing {name} in {text}");
         }
         assert!(

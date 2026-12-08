@@ -317,6 +317,85 @@ fn capnp_stays_allow_for_a_warned_command() {
 }
 
 #[test]
+fn capnp_honors_block_on_warning_user_allow_and_stdin() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let path = config("capnp-block", "block-on-warning true\n");
+    let out = Command::new(bin())
+        .args([
+            "capnp",
+            "--config",
+            path.to_str().unwrap(),
+            "--",
+            "git",
+            "branch",
+            "-D",
+            "gone",
+        ])
+        .env_remove("LJOS_POLICYD_DAEMON")
+        .output()
+        .expect("capnp block");
+    assert_eq!(out.status.code(), Some(2));
+    let dec = ljos_policyd::decode_decision(&out.stdout).expect("decode");
+    assert_eq!(dec.decision, ljos_policyd::policy_capnp::Decision::Deny);
+    assert!(
+        dec.verdict_line().starts_with("deny\tgit-branch-delete"),
+        "{}",
+        dec.verdict_line()
+    );
+
+    let out = Command::new(bin())
+        .args([
+            "capnp",
+            "--user-allow",
+            "rm -rf /srv/x",
+            "--config",
+            path.to_str().unwrap(),
+            "--",
+            "rm",
+            "-rf",
+            "/srv/x",
+        ])
+        .env_remove("LJOS_POLICYD_DAEMON")
+        .output()
+        .expect("capnp user allow");
+    assert_eq!(out.status.code(), Some(0));
+    let dec = ljos_policyd::decode_decision(&out.stdout).expect("decode");
+    assert_eq!(dec.decision, ljos_policyd::policy_capnp::Decision::Allow);
+    assert!(
+        dec.verdict_line().starts_with("allow\tuser-rule\t"),
+        "{}",
+        dec.verdict_line()
+    );
+
+    let req = ljos_policyd::encode_shell_check_request(
+        &["git".into(), "branch".into(), "-D".into(), "gone".into()],
+        "/tmp",
+    )
+    .expect("encode req");
+    let mut child = Command::new(bin())
+        .args(["capnp", "--config", path.to_str().unwrap(), "--stdin"])
+        .env_remove("LJOS_POLICYD_DAEMON")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn capnp --stdin");
+    child.stdin.take().unwrap().write_all(&req).unwrap();
+    let out = child.wait_with_output().expect("wait capnp --stdin");
+    assert_eq!(out.status.code(), Some(2));
+    let dec = ljos_policyd::decode_decision(&out.stdout).expect("decode stdin");
+    assert_eq!(dec.decision, ljos_policyd::policy_capnp::Decision::Deny);
+    assert!(
+        dec.verdict_line().starts_with("deny\tgit-branch-delete"),
+        "{}",
+        dec.verdict_line()
+    );
+
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
 fn the_setting_still_allows_on_a_missing_daemon() {
     let path = config("daemon", "block-on-warning true\n");
     // 192.0.2.1 is TEST-NET-1 (RFC 5737). Policyd does not read

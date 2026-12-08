@@ -6,9 +6,10 @@ use std::borrow::Cow;
 use super::{
     assignment_of, base_of, bind_positionals, case_head, commands, ended_commands, inline_program,
     is_assignment, keyword_at, literal_text, mapfile_callback, operands, param_at,
-    peel_cd_command_word, procsub_body, procsub_of, program_shell_strings, quoted_body,
-    script_lines, shell_c_call, shell_stdin, shell_words, split_env_strings, trap_action, unquote,
-    unwrap_wrappers, var_command_name, with_names, wrapper_walk, Fed, ProcKind, Walk,
+    peel_cd_command_word, procsub_body, procsub_of, program_shell_strings, python_heredoc_body,
+    quoted_body, script_lines, shell_c_call, shell_stdin, shell_words, split_env_strings,
+    trap_action, unquote, unwrap_wrappers, var_command_name, with_names, wrapper_walk, Fed,
+    ProcKind, Walk,
 };
 
 /// The commands a line runs once separators are split, wrapper words are
@@ -291,6 +292,10 @@ pub(crate) fn inner_commands_expanded(argv: &[String]) -> Vec<(usize, Vec<String
         let run: &[String] = run_owned.as_deref().unwrap_or(run);
         if let Some(code) = inline_program(run) {
             for s in program_shell_strings(code) {
+                out.extend(script_lines(&s, 0).iter().map(|l| (i, shell_words(l))));
+            }
+        } else if let Some(body) = python_heredoc_body(&owned) {
+            for s in program_shell_strings(&body) {
                 out.extend(script_lines(&s, 0).iter().map(|l| (i, shell_words(l))));
             }
         }

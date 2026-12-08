@@ -110,6 +110,9 @@ pub(crate) fn host_argv_table_at(
 
 fn host_argv_table_run(argv: &[String], depth: usize, moved: bool, parent: &Scratch) -> Checked {
     let _span = phase::enter(phase::TABLE);
+    if let Some(c) = crate::unicode::check_unicode(argv) {
+        return c;
+    }
     let mut bound = parent.clone();
     bound.observe(argv);
     match credential_read(argv) {
@@ -139,6 +142,9 @@ fn host_argv_table_run(argv: &[String], depth: usize, moved: bool, parent: &Scra
             code: PolicyReason::Unspecified,
             token: Cow::Borrowed("allow"),
         };
+    }
+    if let Some(c) = crate::agentic::check_agentic(argv) {
+        return c;
     }
     let own = {
         let _span = phase::enter(phase::RULES);
@@ -407,6 +413,9 @@ fn host_argv_rules(argv: &[String], moved: bool, bound: &Scratch) -> Checked {
     let mask = rule_mask(argv);
     let mut notes: Vec<String> = Vec::new();
     // Irreversible hits deny. Everything else is a warning.
+    if harm::session_kill(argv) {
+        return deny_shell(PolicyReason::ShellDangerousRunner, "session-kill");
+    }
     if mask & RULE_REMOTE != 0 && remote_exec(argv) {
         return deny_shell(PolicyReason::ShellRemoteExec, "curl-pipe-shell");
     }

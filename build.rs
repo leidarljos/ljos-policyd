@@ -125,7 +125,20 @@ fn embed_pack(packdir: &Path) {
         std::fs::copy(&p, dst.join("lib").join(&name)).unwrap();
         files.push(format!("lib/{name}"));
     }
-    let mut rs = String::from("pub(crate) const PACK: &[(&str, &[u8])] = &[\n");
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes {
+            hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for f in &files {
+        let body = std::fs::read(dst.join(f)).unwrap();
+        feed(f.as_bytes());
+        feed(&[0]);
+        feed(&body);
+    }
+    let mut rs = format!("pub(crate) const PACK_HASH: u64 = 0x{hash:016x};\n");
+    rs.push_str("pub(crate) const PACK: &[(&str, &[u8])] = &[\n");
     for f in &files {
         rs.push_str(&format!(
             "    ({f:?}, include_bytes!(concat!(env!(\"OUT_DIR\"), \"/pack/{f}\"))),\n"

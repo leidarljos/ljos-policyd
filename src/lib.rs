@@ -13,6 +13,7 @@ pub mod util_capnp;
 #[path = "schema/policy_capnp.rs"]
 pub mod policy_capnp;
 
+mod agentic;
 mod ask;
 mod credential;
 mod delete;
@@ -20,6 +21,7 @@ mod deny_log;
 mod dirs;
 mod disk;
 mod envelope;
+pub mod explain;
 mod feed;
 mod fetch;
 mod git;
@@ -38,17 +40,23 @@ mod seat;
 mod shells;
 mod subst;
 mod table;
+pub mod unicode;
 mod words;
 mod wrappers;
 mod writes;
 
+pub use agentic::{scan_agentic, AgenticFinding};
+
 pub use deny_log::{deny_log_path, replay_argv, set_thread_deny_log};
+
+pub use explain::{explain_argv, ExplainTrace, StageTrace};
 
 pub use open::{allow_annotation, default_consent_path, fault, judge_bytes, missing_tool, Context};
 
-pub use seat::{code_name, token_for};
+pub use seat::{code_name, enable_inline_phronesis, token_for};
 
 pub use envelope::{check_mail_argv, check_mail_bytes, MailReason, MailVerdict, MAIL_MESSAGE_MAX};
+pub use unicode::{scan_unicode, SmuggleKind, UnicodeFinding};
 
 use std::borrow::Cow;
 
@@ -246,11 +254,8 @@ fn check_with_logged(argv: &[String], ctx: &open::Context, log: bool) -> Checked
         Ok(true) => return open::allow_checked("fail-open", "parse failure"),
         Ok(false) => {}
     }
-    let logged = argv.to_vec();
-    let shell = shell.into_owned();
-    let ctx = ctx.clone();
-    let checked = open::bounded(move || {
-        let owned = elide_c_scripts(&shell);
+    let checked = open::bounded(|| {
+        let owned = elide_c_scripts(shell.as_ref());
         let cwd = std::env::current_dir().unwrap_or_default();
         SPELLED.with(|s| s.borrow_mut().clear());
         start_line(&owned);
@@ -261,11 +266,11 @@ fn check_with_logged(argv: &[String], ctx: &open::Context, log: bool) -> Checked
         });
         bump_spell_gen();
         let raw = check_shell_in(&owned, &cwd);
-        open::publish(&owned, raw, &ctx)
+        open::publish(&owned, raw, ctx)
     });
     if log && checked.decision == Decision::Deny {
         let wrote = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            log_deny(&logged, checked.token.as_ref())
+            log_deny(argv, checked.token.as_ref())
         }));
         let failed = match wrote {
             Ok(Ok(())) => None,
@@ -433,6 +438,46 @@ pub(crate) fn bare_brace_word(word: &str) -> bool {
     BRACED.with(|s| s.borrow().get(word).copied().unwrap_or(false))
 }
 
+/// Decoded Cap'n `PolicyDecision`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedDecision {
+    pub decision: Decision,
+    pub code: PolicyReason,
+    pub reason: String,
+}
+
+impl DecodedDecision {
+    /// Render the typed decision as the single-line hook verdict string.
+    #[must_use]
+    pub fn verdict_line(&self) -> String {
+        match self.decision {
+            Decision::Deny => {
+                if let Some(hit) = self.reason.strip_prefix("warn\t") {
+                    format!("deny\t{}", one_line_keep_tabs(hit))
+                } else if self.reason.is_empty() {
+                    "deny".into()
+                } else {
+                    format!("deny\t{}", one_line_keep_tabs(&self.reason))
+                }
+            }
+            Decision::Allow => {
+                if self.reason.is_empty() || self.reason == "allow" || !self.reason.contains('\t') {
+                    "allow".into()
+                } else {
+                    format!("allow\t{}", one_line_keep_tabs(&self.reason))
+                }
+            }
+            Decision::Prompt => open::allow_annotation(&self.reason),
+        }
+    }
+}
+
+fn one_line_keep_tabs(s: &str) -> String {
+    s.chars()
+        .map(|c| if c == '\t' || !c.is_control() { c } else { ' ' })
+        .collect()
+}
+
 /// The typed decision is allow. A warn line keeps the rule and the warning
 /// in the reason text, after the same tab the hook line uses.
 fn encoded_fields(c: &Checked) -> (Decision, String) {
@@ -452,17 +497,107 @@ fn encoded_fields(c: &Checked) -> (Decision, String) {
     }
 }
 
-/// Packed Cap'n `PolicyDecision` (phronesis result shape).
-pub fn encode_decision(c: &Checked) -> capnp::Result<Vec<u8>> {
+fn write_policy_decision(
+    decision: Decision,
+    code: PolicyReason,
+    reason: &str,
+) -> capnp::Result<Vec<u8>> {
     let mut message = capnp::message::Builder::new_default();
     let mut root = message.init_root::<policy_capnp::policy_decision::Builder>();
-    let (decision, reason) = encoded_fields(c);
     root.set_decision(decision);
-    root.set_code(c.code);
-    root.set_reason(&reason);
+    root.set_code(code);
+    root.set_reason(reason);
     let mut out = Vec::new();
     capnp::serialize::write_message(&mut out, &message)?;
     Ok(out)
+}
+
+/// Packed Cap'n `PolicyDecision` (phronesis result shape).
+pub fn encode_decision(c: &Checked) -> capnp::Result<Vec<u8>> {
+    let (decision, reason) = encoded_fields(c);
+    write_policy_decision(decision, c.code, &reason)
+}
+
+/// Packed Cap'n `PolicyDecision` with full `check` parity: preserves uv rewrites
+/// and honors `block_on_warning`, returning `(bytes, blocked)`.
+pub fn encode_verdict(
+    argv: &[String],
+    c: &Checked,
+    block_on_warning: bool,
+) -> capnp::Result<(Vec<u8>, bool)> {
+    let line = verdict_line(argv, c);
+    if let Some(hit) = line.strip_prefix("allow\twarn\t") {
+        let reason = format!("warn\t{hit}");
+        if block_on_warning {
+            let bytes = write_policy_decision(Decision::Deny, c.code, &reason)?;
+            return Ok((bytes, true));
+        }
+        let bytes = write_policy_decision(Decision::Allow, c.code, &reason)?;
+        return Ok((bytes, false));
+    }
+    if let Some(rest) = line.strip_prefix("allow\t") {
+        let bytes = write_policy_decision(Decision::Allow, c.code, rest)?;
+        return Ok((bytes, false));
+    }
+    let bytes = write_policy_decision(Decision::Allow, c.code, "allow")?;
+    Ok((bytes, false))
+}
+
+/// Packed fail-open Cap'n `PolicyDecision`.
+pub fn encode_fail_open(reason: &str) -> capnp::Result<Vec<u8>> {
+    let text = format!("fail-open\t{}", one_line(reason));
+    write_policy_decision(Decision::Allow, PolicyReason::Unspecified, &text)
+}
+
+/// Decode a Cap'n `PolicyDecision` written by [`encode_decision`],
+/// [`encode_verdict`], or [`encode_fail_open`].
+pub fn decode_decision(bytes: &[u8]) -> capnp::Result<DecodedDecision> {
+    let mut cursor = std::io::Cursor::new(bytes);
+    let msg = capnp::serialize::read_message(&mut cursor, capnp::message::ReaderOptions::new())?;
+    let root = msg.get_root::<policy_capnp::policy_decision::Reader<'_>>()?;
+    let decision = root.get_decision().unwrap_or(Decision::Allow);
+    let code = root.get_code().unwrap_or(PolicyReason::Unspecified);
+    let reason = root.get_reason()?.to_str()?.to_string();
+    Ok(DecodedDecision {
+        decision,
+        code,
+        reason,
+    })
+}
+
+/// Encode a Cap'n `ShellCheck` request (phronesis request shape).
+pub fn encode_shell_check_request(argv: &[String], cwd: &str) -> capnp::Result<Vec<u8>> {
+    let mut message = capnp::message::Builder::new_default();
+    let mut root = message.init_root::<policy_capnp::shell_check::Builder>();
+    {
+        let mut id = root.reborrow().init_agent_id();
+        id.set_hi(0);
+        id.set_lo(1);
+    }
+    root.set_cwd(cwd);
+    {
+        let mut list = root.reborrow().init_argv(argv.len() as u32);
+        for (i, a) in argv.iter().enumerate() {
+            list.set(i as u32, a);
+        }
+    }
+    let mut out = Vec::new();
+    capnp::serialize::write_message(&mut out, &message)?;
+    Ok(out)
+}
+
+/// Decode a Cap'n `ShellCheck` request into `(argv, cwd)`.
+pub fn decode_shell_check_request(bytes: &[u8]) -> capnp::Result<(Vec<String>, String)> {
+    let mut cursor = std::io::Cursor::new(bytes);
+    let msg = capnp::serialize::read_message(&mut cursor, capnp::message::ReaderOptions::new())?;
+    let root = msg.get_root::<policy_capnp::shell_check::Reader<'_>>()?;
+    let cwd = root.get_cwd()?.to_str()?.to_string();
+    let list = root.get_argv()?;
+    let mut argv = Vec::with_capacity(list.len() as usize);
+    for i in 0..list.len() {
+        argv.push(list.get(i)?.to_str()?.to_string());
+    }
+    Ok((argv, cwd))
 }
 
 #[cfg(all(has_phronesis, test))]

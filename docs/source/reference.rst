@@ -23,8 +23,9 @@ Verb           Meaning
 ``replay``     one line per log row, then a count; exit 0. No log, or a log that cannot be read, exits 2
 ``version``    print ``ljos-policyd <semver> (phronesis)`` or ``ljos-policyd <semver> (host table)``. ``--version`` prints the same line
 ============== ===================================================================================================================================================================================================================================================
+
 Samples
-========
+=======
 
 These lines are this binary. A release build prints ``phronesis`` in the
 version parentheses. A source build without the library prints ``host table``.
@@ -58,9 +59,12 @@ version parentheses. A source build without the library prints ``host table``.
    $ ljos-policyd check --config /no/such-policyd.toml -- sudo id
    allow   fail-open   missing config
    $ ljos-policyd check-mail
-   usage: ljos-policyd check|exec|capnp|version -- argv...
+   usage: ljos-policyd check|exec|capnp|explain|version -- argv...
+   usage: ljos-policyd capnp [--user-allow PAT] [--config PATH] [--stdin | -- argv...]
+   usage: ljos-policyd explain [--json|--sarif] [--user-allow PAT] [--config PATH] -- argv...
    usage: ljos-policyd check-mail --config PATH [--argv [--] RECIPIENT...]
    usage: ljos-policyd replay [DENY_LOG]
+   see the verb table in README.md
    $ echo $?
    2
    $ ljos-policyd replay /no/such-deny-log
@@ -73,7 +77,7 @@ version parentheses. A source build without the library prints ``host table``.
    {"verdict":"allow","reasons":[{"code":"recipient-domain-denied","detail":"to blocked.test"}]}
    $ ljos-policyd replay deny.log
    was deny    git-force-push  now allow   warn    git-force-push  a force push rewrites a published branch    git push --force origin main
-   1 of 1 refused lines would run now
+   1 logged line: 1 still warn, 0 now allow
    $ ljos-policyd capnp -- true | wc -c
    48
 

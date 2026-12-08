@@ -2,10 +2,10 @@
 //! bodies.
 
 use super::{
-    base_of, braced, heredoc_at, heredoc_substitutions, is_assignment, is_redirection,
-    program_word, quote_aware_words, redirection_body, shell_script, shell_words, spelled,
-    stdin_interpreter, stdin_runner, unwrap_wrappers, without_redirections, word_may_name_shell,
-    HEREDOC_RAW, RUNNERS, SHELLS, WRAPPERS,
+    base_of, braced, git_subcommand, heredoc_at, heredoc_substitutions, is_assignment,
+    is_redirection, program_word, quote_aware_words, redirection_body, shell_script, shell_words,
+    spelled, stdin_interpreter, stdin_runner, unwrap_wrappers, without_redirections,
+    word_may_name_shell, HEREDOC_RAW, RUNNERS, SHELLS, WRAPPERS,
 };
 
 /// Whether the commands on the line that opened a here-document only
@@ -66,8 +66,9 @@ pub(crate) fn heredoc_read_as_text(line: &[String]) -> bool {
     })
 }
 
-/// A shell with no `-c` script, or `python3 -`, runs the here-document
-/// body as a program. Every other reader only expands an unquoted body.
+/// A shell with no `-c` script runs the here-document body as a shell
+/// program. Python reading stdin runs Python, not shell, so it is checked
+/// by the Python rules rather than split as shell words.
 pub(crate) fn heredoc_runs_script(line: &[String]) -> bool {
     let list = |w: &String| matches!(w.as_str(), ";" | "&&" | "||" | "&");
     let opens = |w: &String| heredoc_operator(w).is_some();
@@ -86,17 +87,32 @@ pub(crate) fn heredoc_runs_script(line: &[String]) -> bool {
                 return false;
             };
             let b = base_of(head);
-            if SHELLS.contains(&b) {
-                return shell_script(run).is_none();
-            }
-            python_reads_stdin(run)
+            SHELLS.contains(&b) && shell_script(run).is_none()
         })
     })
 }
 
+/// Whether the line opens a here-document directly into Python reading stdin.
+pub(crate) fn heredoc_fed_to_python(line: &[String]) -> bool {
+    let list = |w: &String| matches!(w.as_str(), ";" | "&&" | "||" | "&");
+    let opens = |w: &String| heredoc_operator(w).is_some();
+    let lists: Vec<&[String]> = line.split(list).filter(|p| !p.is_empty()).collect();
+    let holding: Vec<&[String]> = lists
+        .iter()
+        .copied()
+        .filter(|p| p.iter().any(opens))
+        .collect();
+    let lists = if holding.is_empty() { lists } else { holding };
+    lists.iter().any(|cmd| {
+        cmd.split(|w| w.as_str() == "|")
+            .any(|stage| stage.iter().any(opens) && python_reads_stdin(stage))
+    })
+}
+
 /// A here-document is data when every stage that receives it is `cat`,
-/// `tee`, or `printf` redirected into a file. A shell, an interpreter,
-/// `eval`, `ssh`, `xargs`, or any other reader is still checked.
+/// `tee`, `patch`, `git commit -F -`, `git apply`, or `printf` redirected
+/// into a file. A shell, an interpreter, `eval`, `ssh`, `xargs`, or any
+/// other reader is still checked.
 fn heredoc_fed_to_writer(line: &[String]) -> bool {
     let list = |w: &String| matches!(w.as_str(), ";" | "&&" | "||" | "&");
     let opens = |w: &String| heredoc_operator(w).is_some();
@@ -120,11 +136,19 @@ fn stage_is_file_writer(cmd: &[String]) -> bool {
         .find(|w| !is_assignment(w) && !is_redirection(w))
         .map_or("", |w| base_of(w));
     match head {
-        "cat" | "tee" => true,
+        "cat" | "tee" | "patch" => true,
         "printf" => file_redirect(cmd),
-        "git" => git_commit_message(cmd),
+        "git" => git_commit_message(cmd) || git_apply_stdin(cmd),
         _ => false,
     }
+}
+
+/// `git apply` reads diff data from stdin or a here-document, never shell.
+fn git_apply_stdin(cmd: &[String]) -> bool {
+    let Some(at) = cmd.iter().position(|w| base_of(w) == "git") else {
+        return false;
+    };
+    git_subcommand(&cmd[at..]).is_some_and(|(sub, _)| sub == "apply")
 }
 
 /// `git commit -F -` reads the message from stdin or a here-document.
@@ -162,21 +186,40 @@ fn file_redirect(cmd: &[String]) -> bool {
 
 /// A `-c` script with a quoted here-document body removed. A process
 /// substitution is left in place: `<(cmd)` and `>(cmd)` run.
-pub(crate) fn elide_c_scripts(argv: &[String]) -> Vec<String> {
+pub(crate) fn elide_c_scripts(argv: &[String]) -> std::borrow::Cow<'_, [String]> {
+    let mut needs_elide = false;
+    let mut i = 0;
+    while i < argv.len() {
+        if (argv[i] == "-c" || argv[i] == "-lc")
+            && argv.get(i + 1).is_some_and(|s| s.contains("<<"))
+        {
+            needs_elide = true;
+            break;
+        }
+        i += 1;
+    }
+    if !needs_elide {
+        return std::borrow::Cow::Borrowed(argv);
+    }
     let mut out = argv.to_vec();
     let mut i = 0;
     while i < out.len() {
         if out[i] == "-c" || out[i] == "-lc" {
             if let Some(script) = out.get(i + 1) {
-                out[i + 1] = elide_data_regions(script);
+                if script.contains("<<") {
+                    out[i + 1] = elide_data_regions(script);
+                }
             }
         }
         i += 1;
     }
-    out
+    std::borrow::Cow::Owned(out)
 }
 
 pub(crate) fn elide_data_regions(script: &str) -> String {
+    if !script.contains("<<") {
+        return script.to_string();
+    }
     let chars: Vec<char> = script.chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -359,9 +402,11 @@ pub(crate) fn take_heredoc_bodies(
     let opener = &out[line_start.min(out.len())..];
     let text = !pending.is_empty() && heredoc_read_as_text(opener);
     let data = !pending.is_empty() && heredoc_fed_to_writer(opener);
-    // Same reader set as the substitution scan: a shell or python3 -, or
-    // any program that does not read the body as plain text.
-    let runs_script = !pending.is_empty() && (heredoc_runs_script(opener) || !text);
+    let py_stdin = !pending.is_empty() && heredoc_fed_to_python(opener);
+    // Same reader set as the substitution scan: a shell or any program
+    // that does not read the body as plain text. Python stdin bodies are
+    // held in HEREDOC_RAW and checked as Python, never split as shell.
+    let runs_script = !pending.is_empty() && !py_stdin && (heredoc_runs_script(opener) || !text);
     while let Some((delim, tabs, quoted)) = pending.pop_front() {
         let mut body = String::new();
         loop {
@@ -409,10 +454,10 @@ pub(crate) fn take_heredoc_bodies(
                     }
                 }
             }
-            if data {
+            if data || py_stdin {
                 HEREDOC_RAW.with(|s| {
                     s.borrow_mut()
-                        .push((delim.clone(), Vec::new(), true, body.clone()));
+                        .push((delim.clone(), Vec::new(), quoted || data, body.clone()));
                 });
                 out.push(delim);
                 out.push(";".to_string());
@@ -524,11 +569,53 @@ fn python_reads_stdin(cmd: &[String]) -> bool {
         && program_word(&run[1..], "cm", "WX").is_none()
 }
 
-/// The program a python reading stdin at `cmds[i]` takes from the
-/// here-document it is fed: `Some(None)` where the line does not show
-/// that text, as with a body that expands something. `None` where
-/// `cmds[i]` is no such python, no `<<` feeds it, or `cmds` stops before
-/// the body: the whole line, which has it, is judged as well.
+/// The body of a here-document fed to a `python` reading stdin, pulled from
+/// [`HEREDOC_RAW`] so Python syntax (`>`, `->`, quotes) is checked as Python
+/// rather than split as shell words.
+pub(crate) fn python_heredoc_body(cmd: &[String]) -> Option<String> {
+    if !python_reads_stdin(cmd) {
+        return None;
+    }
+    let mut delims = Vec::new();
+    let mut i = 0;
+    while i < cmd.len() {
+        if let Some((delim, _)) = heredoc_operator(&cmd[i]) {
+            if !delim.is_empty() {
+                delims.push(delim);
+            } else if let Some(next) = cmd.get(i + 1) {
+                delims.push(heredoc_name(next));
+                i += 1;
+            }
+        }
+        i += 1;
+    }
+    if delims.is_empty() {
+        return None;
+    }
+    HEREDOC_RAW.with(|s| {
+        let rows = s.borrow();
+        let mut out = String::new();
+        for delim in &delims {
+            if let Some((_, _, _, body)) = rows
+                .iter()
+                .rev()
+                .find(|(d, _, _, body)| d == delim && !body.is_empty())
+            {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(body);
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    })
+}
+
+/// Whether any stored here-document body matches `pred`.
+pub(crate) fn any_heredoc_body(mut pred: impl FnMut(&str) -> bool) -> bool {
+    HEREDOC_RAW.with(|s| s.borrow().iter().any(|(_, _, _, body)| pred(body)))
+}
+
 pub(crate) fn closed_word(w: String) -> String {
     if matches!(w.as_str(), ";" | "&&" | "||" | "|" | "&") || w.ends_with(';') {
         format!("'{w}'")

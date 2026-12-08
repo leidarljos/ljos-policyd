@@ -133,7 +133,9 @@ WARN_FIND = (
 )
 ALLOW = "allow\n"
 USAGE = (
-    "usage: ljos-policyd check|exec|capnp|version -- argv...\n"
+    "usage: ljos-policyd check|exec|capnp|explain|version -- argv...\n"
+    "usage: ljos-policyd capnp [--user-allow PAT] [--config PATH] [--stdin | -- argv...]\n"
+    "usage: ljos-policyd explain [--json|--sarif] [--user-allow PAT] [--config PATH] -- argv...\n"
     "usage: ljos-policyd check-mail --config PATH [--argv [--] RECIPIENT...]\n"
     "usage: ljos-policyd replay [DENY_LOG]\n"
     "see the verb table in README.md\n"

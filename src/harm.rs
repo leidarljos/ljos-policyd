@@ -1013,3 +1013,186 @@ fn is_tree(dest: &str) -> bool {
     let name = dest.rsplit(['/', ':']).next().unwrap_or(dest);
     !name.is_empty() && !name.contains('.')
 }
+
+/// Session-wide signal broadcasts (`kill ... -1`, `killall5`,
+/// `loginctl terminate-user` / `kill-user`, `systemctl --user exit`, and
+/// `nsenter --user` without `--pid` running `kill`/`pkill`/`killall`).
+pub(crate) fn session_kill(argv: &[String]) -> bool {
+    for cmd in commands(argv) {
+        if nsenter_user_without_pid_kills(&cmd) {
+            return true;
+        }
+        let owned: Vec<String> = cmd.iter().map(|s| (*s).to_string()).collect();
+        let (run, _) = super::unwrap_wrappers(&owned);
+        let Some(head) = run.first() else {
+            continue;
+        };
+        match base_of(head) {
+            "kill" if kill_targets_minus_one(run) => return true,
+            "killall5" => return true,
+            "loginctl"
+                if run.iter().skip(1).any(|w| {
+                    matches!(
+                        w.as_str(),
+                        "terminate-user" | "kill-user" | "terminate-session" | "kill-session"
+                    )
+                }) =>
+            {
+                return true;
+            }
+            "systemctl" if systemctl_exits_user(run) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn nsenter_user_without_pid_kills(cmd: &[&str]) -> bool {
+    let Some(ns_idx) = cmd.iter().position(|w| base_of(w) == "nsenter") else {
+        return false;
+    };
+    let mut has_user = false;
+    let mut has_pid = false;
+    let mut i = ns_idx + 1;
+    while let Some(&w) = cmd.get(i) {
+        if w == "--" {
+            i += 1;
+            break;
+        }
+        if !w.starts_with('-') || w == "-" {
+            break;
+        }
+        if w == "--user" || w.starts_with("--user=") {
+            has_user = true;
+        } else if w == "--pid" || w.starts_with("--pid=") || w == "--all" {
+            has_pid = true;
+        } else if !w.starts_with("--") {
+            let flags = &w[1..];
+            if flags.starts_with('t') || flags.starts_with('N') || flags.starts_with('W') {
+                if flags.len() == 1 {
+                    i += 2;
+                    continue;
+                }
+            } else {
+                if flags.contains('U') {
+                    has_user = true;
+                }
+                if flags.contains('p') || flags.contains('a') {
+                    has_pid = true;
+                }
+            }
+        } else if matches!(w, "--target" | "--net-socket" | "--wdns") {
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    if !has_user || has_pid {
+        return false;
+    }
+    let rest = &cmd[i..];
+    let Some(&prog) = rest.first() else {
+        return false;
+    };
+    let b = base_of(prog);
+    if matches!(b, "kill" | "pkill" | "killall" | "skill" | "killall5") {
+        return true;
+    }
+    if SHELLS.contains(&b) {
+        let owned: Vec<String> = rest.iter().map(|s| (*s).to_string()).collect();
+        if let Some(script) = shell_script(&owned) {
+            let inner = shell_words(script);
+            for ic in commands(&inner) {
+                let iowned: Vec<String> = ic.iter().map(|s| (*s).to_string()).collect();
+                let (irun, _) = super::unwrap_wrappers(&iowned);
+                if irun.first().is_some_and(|h| {
+                    matches!(
+                        base_of(h),
+                        "kill" | "pkill" | "killall" | "skill" | "killall5"
+                    )
+                }) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn kill_targets_minus_one(cmd: &[String]) -> bool {
+    let mut opts = true;
+    let mut saw_sig = false;
+    let mut i = 1;
+    while i < cmd.len() {
+        let w = cmd[i].as_str();
+        if opts {
+            if w == "--" {
+                opts = false;
+                i += 1;
+                continue;
+            }
+            if w == "-l" || w == "-L" || w == "--list" || w == "--table" || w.starts_with("--list=")
+            {
+                return false;
+            }
+            if matches!(w, "-s" | "-n" | "--signal" | "-q" | "--queue") {
+                saw_sig = true;
+                i += 2;
+                continue;
+            }
+            if w.starts_with("--signal=") || w.starts_with("--queue=") {
+                saw_sig = true;
+                i += 1;
+                continue;
+            }
+            if w == "--timeout" {
+                i += 3;
+                continue;
+            }
+            if w == "-1" {
+                if saw_sig || i + 1 == cmd.len() {
+                    return true;
+                }
+                saw_sig = true;
+                i += 1;
+                continue;
+            }
+            if w.starts_with('-') && w.len() > 1 {
+                if !matches!(w, "-v" | "--verbose" | "-a" | "--all" | "-p" | "--pid") {
+                    saw_sig = true;
+                }
+                i += 1;
+                continue;
+            }
+        }
+        if w == "-1" {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn systemctl_exits_user(cmd: &[String]) -> bool {
+    if !cmd.iter().skip(1).any(|w| w == "--user") {
+        return false;
+    }
+    let mut sub = None;
+    let mut arg = None;
+    for w in cmd.iter().skip(1) {
+        if w.starts_with('-') {
+            continue;
+        }
+        if sub.is_none() {
+            sub = Some(w.as_str());
+        } else if arg.is_none() {
+            arg = Some(w.as_str());
+        }
+    }
+    matches!(sub, Some("exit"))
+        || (matches!(sub, Some("isolate" | "start"))
+            && matches!(
+                arg,
+                Some("exit.target" | "shutdown.target" | "systemd-exit.service")
+            ))
+}

@@ -94,8 +94,7 @@ fn default_consent() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    let path = base.join("ljos/consent.json");
-    path.is_file().then_some(path)
+    Some(base.join("ljos/consent.json"))
 }
 
 /// How a consent or user-allow file may be read.
@@ -392,6 +391,18 @@ fn warning_for(token: &str) -> String {
 fn sentence_for(name: &str) -> &'static str {
     match name {
         "sudo" => "a privilege runner is on the command",
+        "unicode-bidi-override" => "Trojan Source bidirectional Unicode control character in argv",
+        "unicode-tag-smuggling" => "invisible Unicode Tag Plane smuggling character in argv",
+        "unicode-invisible-char" => "zero-width or invisible Unicode obfuscator in argv",
+        "unicode-variation-stego" => {
+            "supplementary Unicode Variation Selector steganography in argv"
+        }
+        "terminal-escape-injection" => "raw ANSI/OSC terminal escape injection in argv",
+        "reverse-shell" => "reverse-shell socket execution pattern in argv",
+        "container-escape" => "privileged container or host-namespace escape in argv",
+        "persistence-tamper" => {
+            "mutates host/repo persistence target (SSH keys, cron, systemd, hooks)"
+        }
         "curl-pipe-shell" => "a download is handed to a shell or an interpreter",
         "decoded-pipe-shell" => "a decoder's output is handed to a shell",
         "rm-rf-outside-tmp" => "a recursive delete reaches outside /tmp and /var/tmp",
@@ -423,6 +434,7 @@ fn sentence_for(name: &str) -> &'static str {
         "python-requires-uv-run" => "Python is not run through uv",
         "python-dash-c" | "python-dash-c-denied" => "Python -c is not run through uv",
         "chmod-setuid" => "chmod or install sets the setuid or setgid bit",
+        "session-kill" => "a broadcast or session-terminating signal kills the login session",
         "nesting-unread" => "a nested command past the depth cap was not read",
         "brace-cap" => "a brace wider than the cap was not read",
         _ => "",
@@ -445,9 +457,8 @@ fn one_piece(text: &str) -> String {
 /// not change the verdict.
 #[must_use]
 pub fn publish(argv: &[String], checked: Checked, ctx: &Context) -> Checked {
-    let person = ctx.person_tty.unwrap_or_else(person_at_terminal);
     let out = publish_rules(argv, checked, ctx);
-    annotate(out, person)
+    annotate(out, ctx.person_tty)
 }
 
 fn publish_rules(argv: &[String], checked: Checked, ctx: &Context) -> Checked {
@@ -477,12 +488,12 @@ fn publish_rules(argv: &[String], checked: Checked, ctx: &Context) -> Checked {
     checked
 }
 
-fn annotate(checked: Checked, person: bool) -> Checked {
-    if !person {
-        return checked;
-    }
+fn annotate(checked: Checked, person_tty: Option<bool>) -> Checked {
     let token = checked.token.as_ref();
     if token.is_empty() || token == "allow" {
+        return checked;
+    }
+    if !person_tty.unwrap_or_else(person_at_terminal) {
         return checked;
     }
     Checked {
@@ -685,13 +696,55 @@ fn same_repo(left: &str, right: &str) -> bool {
 
 fn repo_key(text: &str) -> String {
     let text = text.trim().trim_end_matches('/');
-    let text = match text.split_once("://") {
-        Some((scheme, rest)) => match rest.split_once('@') {
-            Some((_, host)) => format!("{scheme}://{host}"),
-            None => text.to_string(),
-        },
-        None => text.to_string(),
-    };
+    if let Some((scheme, rest)) = text.split_once("://") {
+        let (authority, path) = match rest.find('/') {
+            Some(i) => (&rest[..i], &rest[i + 1..]),
+            None => (rest, ""),
+        };
+        let host = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, h)| h)
+            .to_ascii_lowercase();
+        let path = path.trim_end_matches('/').trim_end_matches(".git");
+        if matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "https" | "http" | "ssh" | "git"
+        ) {
+            return if path.is_empty() {
+                host
+            } else {
+                format!("{host}/{path}")
+            };
+        }
+        return if path.is_empty() {
+            format!("{scheme}://{host}")
+        } else {
+            format!("{scheme}://{host}/{path}")
+        };
+    }
+    // SCP-like SSH remote syntax: `[user@]host:path` (e.g. `git@github.com:org/repo.git`).
+    if let Some((lhs, rhs)) = text.split_once(':') {
+        if !lhs.is_empty()
+            && !lhs.contains('/')
+            && !lhs.chars().any(char::is_whitespace)
+            && !rhs.starts_with("//")
+            && lhs.contains('@')
+        {
+            let host = lhs
+                .rsplit_once('@')
+                .map_or(lhs, |(_, h)| h)
+                .to_ascii_lowercase();
+            let path = rhs
+                .trim_start_matches('/')
+                .trim_end_matches('/')
+                .trim_end_matches(".git");
+            return if path.is_empty() {
+                host
+            } else {
+                format!("{host}/{path}")
+            };
+        }
+    }
     text.trim_end_matches(".git").to_string()
 }
 
@@ -1364,7 +1417,7 @@ pub fn person_at_terminal() -> bool {
     let mut seen = HashSet::new();
     while seen.insert(pid) {
         let (comm, exe) = names_of(pid);
-        if ancestor_is_person(&[&comm, &exe]) {
+        if term_name(comm.trim_matches('\0').trim()) || term_name(exe.trim_matches('\0').trim()) {
             return true;
         }
         match ppid(pid) {
@@ -1376,6 +1429,7 @@ pub fn person_at_terminal() -> bool {
 }
 
 /// `names` are parent comm and exe values, one process name each.
+#[cfg(test)]
 #[must_use]
 pub fn ancestor_is_person(names: &[&str]) -> bool {
     names.iter().any(|raw| {
@@ -1433,10 +1487,26 @@ fn term_name(name: &str) -> bool {
         .any(|known| name == *known || (name.len() >= 15 && known.starts_with(name)))
 }
 
+#[cfg(not(target_os = "macos"))]
+fn proc_comm_and_ppid(pid: u32) -> Option<(String, u32)> {
+    let bytes = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let open = text.find('(')?;
+    let close = text.rfind(')')?;
+    if close <= open {
+        return None;
+    }
+    let comm = text[open + 1..close].to_string();
+    let mut rest = text[close + 1..].split_whitespace();
+    let _state = rest.next()?;
+    let ppid: u32 = rest.next()?.parse().ok()?;
+    Some((comm, ppid))
+}
+
 /// The comm and the exe path of `pid`, each empty when it cannot be read.
 #[cfg(not(target_os = "macos"))]
 fn names_of(pid: u32) -> (String, String) {
-    let comm = read_proc(&format!("/proc/{pid}/comm")).unwrap_or_default();
+    let comm = proc_comm_and_ppid(pid).map(|(c, _)| c).unwrap_or_default();
     let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
@@ -1444,21 +1514,8 @@ fn names_of(pid: u32) -> (String, String) {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn read_proc(path: &str) -> Option<String> {
-    std::fs::read(path)
-        .ok()
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-}
-
-#[cfg(not(target_os = "macos"))]
 fn ppid(pid: u32) -> Option<u32> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("PPid:") {
-            return rest.trim().parse().ok();
-        }
-    }
-    None
+    proc_comm_and_ppid(pid).map(|(_, p)| p)
 }
 
 /// macOS has no /proc. libproc gives the short record and the path of a
@@ -1866,5 +1923,21 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].action, "git-force-push");
         assert_eq!(rows[0].git_ref, "refs/heads/main");
+        assert!(same_repo(
+            "https://github.com/leidarljos/ljos-policyd.git",
+            "git@github.com:leidarljos/ljos-policyd.git"
+        ));
+        assert!(same_repo(
+            "ssh://git@github.com/leidarljos/ljos-policyd",
+            "https://GitHub.com/leidarljos/ljos-policyd.git/"
+        ));
+        assert!(!same_repo(
+            "file:///github.com/leidarljos/ljos-policyd",
+            "https://github.com/leidarljos/ljos-policyd"
+        ));
+        assert!(!same_repo(
+            "https://example.test/org/@pkg",
+            "https://other.test/org/@pkg"
+        ));
     }
 }

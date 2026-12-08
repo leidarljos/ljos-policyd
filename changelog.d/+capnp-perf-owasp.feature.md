@@ -1,0 +1,1 @@
+Harden policy parsing, canonicalize git repository keys, add a Cap'n Proto codec, reduce IPC and allocation overhead, and add Unicode smuggling detection, agentic containment rules, and explainable JSON/SARIF policy traces.

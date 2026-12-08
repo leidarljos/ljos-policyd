@@ -6,8 +6,8 @@ from scripts.doc_samples import audit_lines
 audit_lines(cog)
 ]]] -->
 Counted with `wc -l`.
-Rust outside the generated Cap'n schema is 25953 lines.
-Generated schema is 9409 lines. `src/lib.rs` is 490 lines.
+Rust outside the generated Cap'n schema is 28119 lines.
+Generated schema is 9409 lines. `src/lib.rs` is 625 lines.
 <!-- [[[end]]] -->
 The bash lexer lives in `src/words.rs` (quotes), `src/shells.rs`
 (`sh -c`), `src/pipeline.rs` (pipes) and `src/names.rs` (`$cmd`).
@@ -52,7 +52,7 @@ allow
 | Python static analysis | removed | Inline python, including a mention of a hook path. | DELETE |
 | Makefile and npm recipe walk | removed | `make clean-all` judged by the recipe. | DELETE. The line is `allow` |
 | Empty argv | the table | A file write with no command words. | `allow` |
-| Nimvault and the sealed relay | removed | A vault runner and one configured secret. | DELETE |
+| Vault runner and the sealed relay | removed | A vault runner and one configured secret. | DELETE |
 | Find delete, find print and find exec | removed | `find -delete` and a payload the line shows. | `find -delete` and `find -exec rm` warn. An unresolved `find -exec` warns with `exec-unresolved`. `find -fprint` is `allow` |
 | xargs, parallel and read feeds | removed | Words a feeder appends. | `xargs` or `parallel` running `rm` warns, `feeder-rm` |
 | Setuid and recursive mode changes | removed | `chmod 4755` and `chmod -R`. | DELETE. The line is `allow` |

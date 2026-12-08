@@ -158,31 +158,123 @@ pub(crate) fn unzip_paths(args: &[&str]) -> Vec<String> {
 
 pub(crate) fn patch_paths(args: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
+    let mut dir: Option<String> = None;
+    let mut dry_run = false;
+    let mut to_stdout = false;
+    let mut saw_orig = false;
+    let mut after_dashdash = false;
+    let mut positional = 0usize;
     let mut it = args.iter().copied();
-    let mut saw_dir = false;
     while let Some(a) = it.next() {
-        if matches!(a, "-o" | "-d" | "--output" | "--directory") {
-            if let Some(p) = it.next() {
-                saw_dir |= a == "-d" || a == "--directory";
-                out.push(p.to_string());
+        if !after_dashdash {
+            if a == "--" {
+                after_dashdash = true;
+                continue;
             }
-            continue;
+            if a == "--dry-run" {
+                dry_run = true;
+                continue;
+            }
+            if matches!(a, "-d" | "--directory") {
+                if let Some(p) = it.next() {
+                    dir = Some(p.to_string());
+                }
+                continue;
+            }
+            if let Some(p) = a
+                .strip_prefix("--directory=")
+                .or_else(|| a.strip_prefix("-d").filter(|p| !p.is_empty()))
+            {
+                dir = Some(p.to_string());
+                continue;
+            }
+            if matches!(a, "-o" | "--output") {
+                if let Some(p) = it.next() {
+                    if p == "-" {
+                        to_stdout = true;
+                    } else {
+                        out.push(p.to_string());
+                    }
+                }
+                continue;
+            }
+            if let Some(p) = a
+                .strip_prefix("--output=")
+                .or_else(|| a.strip_prefix("-o").filter(|p| !p.is_empty()))
+            {
+                if p == "-" {
+                    to_stdout = true;
+                } else {
+                    out.push(p.to_string());
+                }
+                continue;
+            }
+            if matches!(a, "-r" | "--reject-file") {
+                if let Some(p) = it.next() {
+                    if p != "-" {
+                        out.push(p.to_string());
+                    }
+                }
+                continue;
+            }
+            if let Some(p) = a
+                .strip_prefix("--reject-file=")
+                .or_else(|| a.strip_prefix("-r").filter(|p| !p.is_empty()))
+            {
+                if p != "-" {
+                    out.push(p.to_string());
+                }
+                continue;
+            }
+            // Value-taking options that name read-only input or patch knobs,
+            // never files that patch writes.
+            if matches!(
+                a,
+                "-i" | "--input"
+                    | "-p"
+                    | "--strip"
+                    | "-F"
+                    | "--fuzz"
+                    | "-B"
+                    | "--prefix"
+                    | "-D"
+                    | "--ifdef"
+                    | "-g"
+                    | "--get"
+                    | "-V"
+                    | "--version-control"
+                    | "-Y"
+                    | "--basename-prefix"
+                    | "-z"
+                    | "--suffix"
+                    | "--reject-format"
+                    | "--quoting-style"
+                    | "--read-only"
+            ) {
+                it.next();
+                continue;
+            }
+            if a.starts_with('-') && a != "-" {
+                continue;
+            }
         }
-        if let Some(p) = a
-            .strip_prefix("--output=")
-            .or_else(|| a.strip_prefix("--directory="))
-        {
-            saw_dir |= a.starts_with("--directory=");
-            out.push(p.to_string());
-            continue;
+        positional += 1;
+        // `patch [options] [origfile [patchfile]]`: only the first positional
+        // operand is the file being patched; the second is the read-only diff.
+        if positional == 1 && a != "-" {
+            saw_orig = true;
+            out.push(join_member(dir.as_deref().unwrap_or("."), a));
         }
-        if a.starts_with('-') && a != "-" {
-            continue;
-        }
-        out.push(a.to_string());
     }
-    if out.is_empty() && !saw_dir {
-        out.push(".".to_string());
+    if dry_run {
+        return Vec::new();
+    }
+    if !saw_orig && !to_stdout {
+        if let Some(d) = dir {
+            out.push(d);
+        } else if out.is_empty() {
+            out.push(".".to_string());
+        }
     }
     out
 }
@@ -339,6 +431,106 @@ const INLINE_WRITE_CALLS: &[&str] = &[
     "make_path",
 ];
 
+/// Filesystem write operations in an inline Python program. Read-only
+/// `open(path)` and in-memory methods like `list.append(...)`, `dict.copy()`,
+/// or `str.replace(...)` are not filesystem writes.
+const PYTHON_WRITE_CALLS: &[&str] = &[
+    ".writelines(",
+    ".write_text(",
+    ".write_bytes(",
+    ".truncate(",
+    ".touch(",
+    ".unlink(",
+    ".rmdir(",
+    ".mkdir(",
+    ".rename(",
+    ".chmod(",
+    ".chown(",
+    ".symlink_to(",
+    ".hardlink_to(",
+    "os.remove(",
+    "os.unlink(",
+    "os.rmdir(",
+    "os.mkdir(",
+    "os.makedirs(",
+    "os.rename(",
+    "os.replace(",
+    "os.chmod(",
+    "os.chown(",
+    "os.link(",
+    "os.symlink(",
+    "os.truncate(",
+    "os.utime(",
+    "shutil.rmtree",
+    "shutil.copy",
+    "shutil.move",
+    "copyfile(",
+    "copy2(",
+    "copytree(",
+    "O_WRONLY",
+    "O_RDWR",
+    "O_CREAT",
+    "O_TRUNC",
+];
+
+fn is_python_write_mode(mode: &str) -> bool {
+    !mode.is_empty()
+        && mode.len() <= 4
+        && mode
+            .chars()
+            .all(|c| matches!(c, 'r' | 'w' | 'x' | 'a' | 'b' | 't' | '+' | 'U'))
+        && mode.chars().any(|c| matches!(c, 'w' | 'a' | 'x' | '+'))
+}
+
+fn python_open_writes(code: &str) -> bool {
+    let mut from = 0;
+    while let Some(at) = code[from..].find("open(") {
+        let start = from + at + "open(".len();
+        from = start;
+        let rest = &code[start..];
+        let args = rest.split(')').next().unwrap_or(rest);
+        if let Some((_, after_first)) = args.split_once(',') {
+            if quoted_strings(after_first)
+                .iter()
+                .any(|m| is_python_write_mode(m))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn python_code_writes(code: &str) -> bool {
+    if PYTHON_WRITE_CALLS.iter().any(|c| code.contains(c)) || python_open_writes(code) {
+        return true;
+    }
+    if code.contains("Path") && code.contains(".replace(") {
+        return true;
+    }
+    // `f = open(path, mode_var); f.write(...)` writes through a file object;
+    // `sys.stdout.write(...)` / `sys.stderr.write(...)` without `open(` does not.
+    if code.contains(".write(") && code.contains("open(") {
+        return true;
+    }
+    false
+}
+
+/// The paths an inline program spells when it may write files, respecting
+/// language-specific write semantics so read-only Python data is not flagged.
+pub(crate) fn inline_written_paths_for(head: &str, code: &str) -> Vec<String> {
+    let stem = base_of(head).trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let writes = if matches!(stem, "python" | "pypy") {
+        python_code_writes(code)
+    } else {
+        INLINE_WRITE_CALLS.iter().any(|c| code.contains(c))
+    };
+    if !writes {
+        return Vec::new();
+    }
+    extract_written_literals(code)
+}
+
 /// The paths an inline program spells when it may write files: each
 /// quoted string that, past a perl open mode such as `>` or `+<`, starts
 /// at `/` or `~` or climbs with `..`. A path the program builds is not
@@ -347,6 +539,10 @@ pub(crate) fn inline_written_paths(code: &str) -> Vec<String> {
     if !INLINE_WRITE_CALLS.iter().any(|c| code.contains(c)) {
         return Vec::new();
     }
+    extract_written_literals(code)
+}
+
+fn extract_written_literals(code: &str) -> Vec<String> {
     program_literals(code)
         .into_iter()
         .map(|s| {

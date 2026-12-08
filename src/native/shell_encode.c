@@ -54,8 +54,11 @@ int ljos_phronesis_check_shell(phronesis_supervisor_t *sup, const char *cwd,
 	struct ShellCheck sc;
 	ShellCheck_ptr root;
 	capn_ptr list;
+	uint8_t stack_buf[4096];
 	uint8_t *in = NULL;
 	size_t in_len = 0;
+	int heap_in = 0;
+	int64_t n;
 	int i;
 
 	if (!out || !out_len)
@@ -86,13 +89,21 @@ int ljos_phronesis_check_shell(phronesis_supervisor_t *sup, const char *cwd,
 		capn_free(&c);
 		return -1;
 	}
-	if (write_msg(&c, &in, &in_len) != 0) {
-		capn_free(&c);
-		return -1;
+	n = capn_write_mem(&c, stack_buf, sizeof(stack_buf), 0);
+	if (n >= 0) {
+		in = stack_buf;
+		in_len = (size_t)n;
+	} else {
+		if (write_msg(&c, &in, &in_len) != 0) {
+			capn_free(&c);
+			return -1;
+		}
+		heap_in = 1;
 	}
 	capn_free(&c);
 	phronesis_check_shell(sup, in, in_len, out, out_len);
-	free(in);
+	if (heap_in)
+		free(in);
 	return (*out && *out_len) ? 0 : -1;
 }
 
