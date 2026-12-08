@@ -103,6 +103,9 @@ pub(crate) fn host_argv_table_at(
 
 fn host_argv_table_run(argv: &[String], depth: usize, moved: bool, parent: &Scratch) -> Checked {
     let _span = phase::enter(phase::TABLE);
+    if let Some(c) = crate::unicode::check_unicode(argv) {
+        return c;
+    }
     let mut bound = parent.clone();
     bound.observe(argv);
     match credential_read(argv) {
@@ -132,6 +135,9 @@ fn host_argv_table_run(argv: &[String], depth: usize, moved: bool, parent: &Scra
             code: PolicyReason::Unspecified,
             token: Cow::Borrowed("allow"),
         };
+    }
+    if let Some(c) = crate::agentic::check_agentic(argv) {
+        return c;
     }
     let own = {
         let _span = phase::enter(phase::RULES);

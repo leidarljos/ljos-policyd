@@ -391,6 +391,18 @@ fn warning_for(token: &str) -> String {
 fn sentence_for(name: &str) -> &'static str {
     match name {
         "sudo" => "a privilege runner is on the command",
+        "unicode-bidi-override" => "Trojan Source bidirectional Unicode control character in argv",
+        "unicode-tag-smuggling" => "invisible Unicode Tag Plane smuggling character in argv",
+        "unicode-invisible-char" => "zero-width or invisible Unicode obfuscator in argv",
+        "unicode-variation-stego" => {
+            "supplementary Unicode Variation Selector steganography in argv"
+        }
+        "terminal-escape-injection" => "raw ANSI/OSC terminal escape injection in argv",
+        "reverse-shell" => "reverse-shell socket execution pattern in argv",
+        "container-escape" => "privileged container or host-namespace escape in argv",
+        "persistence-tamper" => {
+            "mutates host/repo persistence target (SSH keys, cron, systemd, hooks)"
+        }
         "curl-pipe-shell" => "a download is handed to a shell or an interpreter",
         "decoded-pipe-shell" => "a decoder's output is handed to a shell",
         "rm-rf-outside-tmp" => "a recursive delete reaches outside /tmp and /var/tmp",

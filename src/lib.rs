@@ -13,6 +13,7 @@ pub mod util_capnp;
 #[path = "schema/policy_capnp.rs"]
 pub mod policy_capnp;
 
+mod agentic;
 mod ask;
 mod client;
 mod credential;
@@ -21,6 +22,7 @@ mod deny_log;
 mod dirs;
 mod disk;
 mod envelope;
+pub mod explain;
 mod feed;
 mod fetch;
 mod git;
@@ -39,19 +41,24 @@ mod seat;
 mod shells;
 mod subst;
 mod table;
+pub mod unicode;
 mod words;
 mod wrappers;
 mod writes;
 
+pub use agentic::{scan_agentic, AgenticFinding};
 pub use client::{probe_daemon, CONNECT_TIMEOUT};
 
 pub use deny_log::{deny_log_path, replay_argv, set_thread_deny_log};
+
+pub use explain::{explain_argv, ExplainTrace, StageTrace};
 
 pub use open::{allow_annotation, default_consent_path, fault, judge_bytes, missing_tool, Context};
 
 pub use seat::{code_name, enable_inline_phronesis, token_for};
 
 pub use envelope::{check_mail_argv, check_mail_bytes, MailReason, MailVerdict, MAIL_MESSAGE_MAX};
+pub use unicode::{scan_unicode, SmuggleKind, UnicodeFinding};
 
 use std::borrow::Cow;
 

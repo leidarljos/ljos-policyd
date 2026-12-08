@@ -22,10 +22,11 @@ const BLOCKED: i32 = 2;
 const CAPNP_STDIN_MAX: u64 = 4 * 1024 * 1024;
 
 fn usage() {
-    eprintln!("usage: ljos-policyd check|exec|capnp|version -- argv...");
+    eprintln!("usage: ljos-policyd check|exec|capnp|explain|version -- argv...");
     eprintln!(
         "usage: ljos-policyd capnp [--user-allow PAT] [--config PATH] [--stdin | -- argv...]"
     );
+    eprintln!("usage: ljos-policyd explain [--json|--sarif] [--user-allow PAT] [--config PATH] -- argv...");
     eprintln!("usage: ljos-policyd check-mail --config PATH [--argv [--] RECIPIENT...]");
     eprintln!("usage: ljos-policyd replay [DENY_LOG]");
 }
@@ -114,6 +115,46 @@ fn run() -> i32 {
                 }
             }
             println!("{v}");
+            return 0;
+        }
+        "explain" => {
+            let mut format = "text";
+            let mut stripped: Vec<String> = Vec::with_capacity(args.len());
+            let mut past_sep = false;
+            for arg in &args {
+                if !past_sep && arg == "--" {
+                    past_sep = true;
+                    stripped.push(arg.clone());
+                    continue;
+                }
+                if !past_sep && arg == "--json" {
+                    format = "json";
+                    continue;
+                }
+                if !past_sep && arg == "--sarif" {
+                    format = "sarif";
+                    continue;
+                }
+                stripped.push(arg.clone());
+            }
+            let (rules, config, argv) =
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    user_allows(&stripped)
+                })) {
+                    Ok(parsed) => parsed,
+                    Err(_) => return allow_open("user_allows"),
+                };
+            let mut ctx = ljos_policyd::Context::from_env();
+            ctx.user_allow.extend(rules);
+            if config.is_some() {
+                ctx.config_path = config;
+            }
+            let trace = ljos_policyd::explain_argv(&argv, &ctx);
+            match format {
+                "json" => print!("{}", trace.render_json()),
+                "sarif" => print!("{}", trace.render_sarif()),
+                _ => print!("{}", trace.render_text()),
+            }
             return 0;
         }
         "capnp" => {
