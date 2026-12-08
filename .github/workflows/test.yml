@@ -27,12 +27,14 @@ jobs:
       - run: python -m pip install -q cogapp==3.6.0
       # grep, not rg: the runner image has no rg. The flags skip what rg
       # skips in a checkout: hidden paths and binary files.
+      # PYTHONPATH is the checkout. cog inserts the directory of the first
+      # file, and a docs page listed first cannot import scripts.
       - name: Version copies
         run: |
           set -eu
           mapfile -t files < <(grep -rlI --exclude='.*' --exclude-dir='.*' '\[\[\[cog')
           test "${#files[@]}" -gt 0
-          cog --check --diff "${files[@]}"
+          PYTHONPATH=. cog --check --diff "${files[@]}"
       # Draft only: the notes are printed and CHANGELOG.md is not written.
       # towncrier 26.9.0 fails this when a fragment name is not a configured
       # type, because towncrier.toml sets ignore. The version is the crate's;
@@ -48,7 +50,8 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - name: Tests do not write the developer deny log
+        run: scripts/check-deny-log-stays-out.sh
 
   phronesis:
     name: test with phronesis linked
@@ -82,7 +85,8 @@ jobs:
           meson install -C build
           echo "PHRONESIS_DIR=$RUNNER_TEMP/phronesis-prefix" >> "$GITHUB_ENV"
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - name: Tests do not write the developer deny log
+        run: scripts/check-deny-log-stays-out.sh
         env:
           PHRONESIS_STATE_DIR: ${{ runner.temp }}/policyd-state
       - name: Static link, phronesis backend
@@ -112,3 +116,29 @@ jobs:
         run: cargo install --locked cargo-deny --version 0.20.2
       - name: cargo deny check licenses
         run: cargo deny check licenses
+
+  msrv:
+    name: cargo check on the declared MSRV
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          # The job only reads the tree and runs cargo check, so the
+          # checkout token is not kept.
+          persist-credentials: false
+      # rust-version in Cargo.toml names the toolchain. Reading it here
+      # keeps the job from carrying a second copy of that string.
+      - name: Read rust-version
+        id: rust
+        run: |
+          set -eu
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["rust-version"])')
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+      # No clippy. Its lints differ by toolchain, so this job only checks
+      # that the declared MSRV still builds.
+      - name: cargo check --locked --all-targets
+        run: cargo check --locked --all-targets

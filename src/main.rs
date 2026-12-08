@@ -6,7 +6,10 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{self, Command};
 
-use ljos_policyd::{check_mail_argv, check_shell, encode_decision, MAIL_MESSAGE_MAX};
+use ljos_policyd::{
+    check_mail_argv, check_with, decode_shell_check_request, encode_fail_open, encode_verdict,
+    MAIL_MESSAGE_MAX,
+};
 
 /// Exit status when a warning blocks, and when `check-mail` or `replay`
 /// is used wrong.
@@ -15,24 +18,49 @@ use ljos_policyd::{check_mail_argv, check_shell, encode_decision, MAIL_MESSAGE_M
 /// The same status is already the usage error for a missing config.
 const BLOCKED: i32 = 2;
 
+/// Maximum Cap'n `ShellCheck` stdin message size (4 MiB).
+const CAPNP_STDIN_MAX: u64 = 4 * 1024 * 1024;
+
+/// The usage lines. `help` prints them on stdout. A bad `check-mail`
+/// call prints them on stderr. The last line points at the verb table
+/// in the README.
+fn usage_text() -> &'static str {
+    "\
+usage: ljos-policyd check|exec|capnp|explain|version -- argv...
+usage: ljos-policyd capnp [--user-allow PAT] [--config PATH] [--stdin | -- argv...]
+usage: ljos-policyd explain [--json|--sarif] [--user-allow PAT] [--config PATH] -- argv...
+usage: ljos-policyd check-mail --config PATH [--argv [--] RECIPIENT...]
+usage: ljos-policyd replay [DENY_LOG]
+see the verb table in README.md
+"
+}
+
 fn usage() {
-    eprintln!("usage: ljos-policyd check|exec|capnp|version -- argv...");
-    eprintln!("usage: ljos-policyd check-mail --config PATH [--argv [--] RECIPIENT...]");
-    eprintln!("usage: ljos-policyd replay [DENY_LOG]");
+    eprint!("{}", usage_text());
 }
 
 fn main() {
+    ljos_policyd::enable_inline_phronesis();
     process::exit(enter());
 }
 
+fn is_capnp_invocation() -> bool {
+    env::args().nth(1).as_deref() == Some("capnp")
+}
+
 /// The process entry. A panic, a parse error, a missing rules file, or an
-/// I/O failure inside the check prints `allow` and exits 0.
+/// I/O failure inside the check prints `allow` (or emits a fail-open Cap'n
+/// `PolicyDecision` for `capnp`) and exits 0.
 fn enter() -> i32 {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
         Ok(code) => code,
         Err(_) => {
-            println!("allow\tfail-open\tmain");
-            0
+            if is_capnp_invocation() {
+                capnp_fail_open("main")
+            } else {
+                println!("allow\tfail-open\tmain");
+                0
+            }
         }
     }
 }
@@ -42,16 +70,37 @@ fn allow_open(reason: &str) -> i32 {
     0
 }
 
+fn capnp_fail_open(reason: &str) -> i32 {
+    if let Ok(bytes) = encode_fail_open(reason) {
+        let _ = io::stdout().write_all(&bytes);
+    }
+    0
+}
+
 /// `LJOS_POLICYD_FAULT` is read only while this binary is built for its
-/// own tests. The release binary does not read it.
+/// own tests. The release binary does not read it. A debug build also
+/// reads the site when `LJOS_POLICYD_FAULT_INJECT` is `1`, so the exec
+/// suite can panic one site and watch the process.
 fn entry_fault(site: &str) {
-    #[cfg(test)]
-    if std::env::var("LJOS_POLICYD_FAULT").ok().as_deref() == Some(site) {
+    if fault_site_armed(site) {
         panic!("fault {site}");
     }
-    #[cfg(not(test))]
+}
+
+fn fault_site_armed(site: &str) -> bool {
+    #[cfg(test)]
+    {
+        std::env::var("LJOS_POLICYD_FAULT").ok().as_deref() == Some(site)
+    }
+    #[cfg(all(not(test), debug_assertions))]
+    {
+        std::env::var("LJOS_POLICYD_FAULT_INJECT").as_deref() == Ok("1")
+            && std::env::var("LJOS_POLICYD_FAULT").ok().as_deref() == Some(site)
+    }
+    #[cfg(not(any(test, debug_assertions)))]
     {
         let _ = site;
+        false
     }
 }
 
@@ -79,7 +128,6 @@ fn run() -> i32 {
             if config.is_some() {
                 ctx.config_path = config;
             }
-            probe_configured_daemon();
             let v = ljos_policyd::verdict_with(&argv, &ctx);
             if let Some(hit) = v.strip_prefix("allow\twarn\t") {
                 if ctx.config_path.as_deref().is_some_and(blocks_on_warning) {
@@ -90,16 +138,85 @@ fn run() -> i32 {
             println!("{v}");
             return 0;
         }
-        "capnp" => {
-            let c = check_shell(&args);
-            let bytes = match encode_decision(&c) {
-                Ok(bytes) => bytes,
-                Err(_) => return allow_open("internal error"),
-            };
-            if io::stdout().write_all(&bytes).is_err() {
-                return allow_open("io");
+        "explain" => {
+            let mut format = "text";
+            let mut stripped: Vec<String> = Vec::with_capacity(args.len());
+            let mut past_sep = false;
+            for arg in &args {
+                if !past_sep && arg == "--" {
+                    past_sep = true;
+                    stripped.push(arg.clone());
+                    continue;
+                }
+                if !past_sep && arg == "--json" {
+                    format = "json";
+                    continue;
+                }
+                if !past_sep && arg == "--sarif" {
+                    format = "sarif";
+                    continue;
+                }
+                stripped.push(arg.clone());
+            }
+            let (rules, config, argv) =
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    user_allows(&stripped)
+                })) {
+                    Ok(parsed) => parsed,
+                    Err(_) => return allow_open("user_allows"),
+                };
+            let mut ctx = ljos_policyd::Context::from_env();
+            ctx.user_allow.extend(rules);
+            if config.is_some() {
+                ctx.config_path = config;
+            }
+            let trace = ljos_policyd::explain_argv(&argv, &ctx);
+            match format {
+                "json" => print!("{}", trace.render_json()),
+                "sarif" => print!("{}", trace.render_sarif()),
+                _ => print!("{}", trace.render_text()),
             }
             return 0;
+        }
+        "capnp" => {
+            let (rules, config, argv) =
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| user_allows(&args)))
+                {
+                    Ok(parsed) => parsed,
+                    Err(_) => return capnp_fail_open("user_allows"),
+                };
+            let argv = if argv.len() == 1 && argv[0] == "--stdin" {
+                let mut buf = Vec::new();
+                if io::stdin()
+                    .take(CAPNP_STDIN_MAX + 1)
+                    .read_to_end(&mut buf)
+                    .is_err()
+                    || buf.len() as u64 > CAPNP_STDIN_MAX
+                {
+                    return capnp_fail_open("stdin io");
+                }
+                match decode_shell_check_request(&buf) {
+                    Ok((argv, _cwd)) => argv,
+                    Err(_) => return capnp_fail_open("capnp parse"),
+                }
+            } else {
+                argv
+            };
+            let mut ctx = ljos_policyd::Context::from_env();
+            ctx.user_allow.extend(rules);
+            if config.is_some() {
+                ctx.config_path = config;
+            }
+            let c = check_with(&argv, &ctx);
+            let block = ctx.config_path.as_deref().is_some_and(blocks_on_warning);
+            let (bytes, blocked) = match encode_verdict(&argv, &c, block) {
+                Ok(out) => out,
+                Err(_) => return capnp_fail_open("internal error"),
+            };
+            if io::stdout().write_all(&bytes).is_err() {
+                return capnp_fail_open("io");
+            }
+            return if blocked { BLOCKED } else { 0 };
         }
         "exec" => return exec_verb(&args),
         "check-mail" => {
@@ -128,7 +245,22 @@ fn run() -> i32 {
                 eprintln!("replay: {}: {e}", path.display());
                 process::exit(2);
             });
-            let (mut seen, mut freed) = (0usize, 0usize);
+            let mut seen = 0usize;
+            let mut warn = 0usize;
+            let mut plain = 0usize;
+            // A warning still names a rule. A plain `allow` is silent.
+            // These are the other kinds `verdict_line` prints, in the
+            // order the summary names them, so a rewrite is not counted
+            // as a silent allow.
+            let mut kinds = [
+                ("rewrite", 0usize),
+                ("user-rule", 0usize),
+                ("consent", 0usize),
+                ("fail-open", 0usize),
+            ];
+            // A kind this build does not list, in the order the log first
+            // shows it, so the named counts still add up to the rows.
+            let mut extra: Vec<(String, usize)> = Vec::new();
             for row in text.lines().filter(|l| !l.trim().is_empty()) {
                 let mut fields = row.splitn(3, '\t');
                 let (Some(_when), Some(was), Some(line)) =
@@ -139,12 +271,44 @@ fn run() -> i32 {
                 seen += 1;
                 let argv = ljos_policyd::replay_argv(line);
                 let now = ljos_policyd::verdict_quiet(&argv);
-                if now.starts_with("allow") {
-                    freed += 1;
+                let kind = if now == "allow" {
+                    "allow"
+                } else if let Some(rest) = now.strip_prefix("allow\t") {
+                    rest.split('\t')
+                        .next()
+                        .filter(|kind| !kind.is_empty())
+                        .unwrap_or("allow")
+                } else {
+                    now.split('\t')
+                        .next()
+                        .filter(|kind| !kind.is_empty())
+                        .unwrap_or("other")
+                };
+                if kind == "warn" {
+                    warn += 1;
+                } else if kind == "allow" {
+                    plain += 1;
+                } else if let Some(slot) = kinds.iter_mut().find(|(name, _)| *name == kind) {
+                    slot.1 += 1;
+                } else if let Some(slot) = extra.iter_mut().find(|(name, _)| name == kind) {
+                    slot.1 += 1;
+                } else {
+                    extra.push((kind.to_string(), 1));
                 }
                 println!("was deny\t{was}\tnow {now}\t{line}");
             }
-            println!("{freed} of {seen} refused lines would run now");
+            // One row is "line". Zero and every larger count are "lines".
+            let noun = if seen == 1 { "line" } else { "lines" };
+            let mut parts = vec![format!("{warn} still warn"), format!("{plain} now allow")];
+            for (name, n) in kinds {
+                if n > 0 {
+                    parts.push(format!("{n} now {name}"));
+                }
+            }
+            for (name, n) in &extra {
+                parts.push(format!("{n} now {name}"));
+            }
+            println!("{seen} logged {noun}: {}", parts.join(", "));
         }
         "version" | "--version" => {
             println!(
@@ -152,6 +316,9 @@ fn run() -> i32 {
                 env!("CARGO_PKG_VERSION"),
                 ljos_policyd::BACKEND
             );
+        }
+        "help" | "--help" | "-h" => {
+            print!("{}", usage_text());
         }
         _ => return allow_open("unknown verb"),
     }
@@ -271,19 +438,6 @@ fn blocks_on_warning(path: &str) -> bool {
                 .then(|| words.next() == Some("true") && words.next().is_none())
         })
         .unwrap_or(false)
-}
-
-/// `LJOS_POLICYD_DAEMON=host:port` is optional. Nothing is read from the
-/// socket. When nothing accepts, [`ljos_policyd::probe_daemon`] returns
-/// inside the connect timeout and the table answers.
-fn probe_configured_daemon() {
-    let Ok(text) = env::var("LJOS_POLICYD_DAEMON") else {
-        return;
-    };
-    let Ok(addr) = text.parse() else {
-        return;
-    };
-    let _ = ljos_policyd::probe_daemon(addr);
 }
 
 struct MailArgs {

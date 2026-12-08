@@ -2,6 +2,96 @@
 
 <!-- towncrier release notes start -->
 
+## 0.8.0 (2026-12-08)
+
+### Features
+
+- A `block-on-warning true` line in the `--config` file makes a warning print `deny` and exit 2. It is off by default. `exec` then prints the warning and does not run the command. `capnp` and `check-mail` do not read the line.
+- A `block-on-warning true` line in the `check --config` file makes a warning block, and it is off by default.
+  With it on, a line that would warn prints `deny` with the same rule and warning, and `check` exits 2.
+  A check that fails open still allows.
+- Harden policy parsing, canonicalize git repository keys, add a Cap'n Proto codec, reduce IPC and allocation overhead, and add Unicode smuggling detection, agentic containment rules, and explainable JSON/SARIF policy traces.
+- `help`, `--help` and `-h` print the usage lines on stdout and exit 0.
+  One line points at the verb table in README.md.
+  An unknown verb still prints `allow	fail-open	unknown verb` and exits 0.
+
+### Fixes
+
+- A check no longer connects when `LJOS_POLICYD_DAEMON` is set.
+  The variable is not read, so a missing daemon does not add the connect timeout.
+- A check now reads every parent up to init to find a terminal, sshd or tmux.
+  In 0.7.0 it stopped after 64 parents.
+  A parent it cannot read also ends the walk, and so does a pid it has already read.
+  macOS chains and step cost were not measured.
+- A command passed as one argv word is now read as a shell line when that word has whitespace or a shell operator in it.
+  `git push --force origin main` and `sudo id` passed that way warn, and a longer argv is unchanged.
+- A command past the depth or brace cap is allowed, with the label nesting-unread or brace-cap.
+- A deny log that cannot be written no longer hides the warning: the line keeps its rule and warning, and stderr names the log path and the error.
+  It had printed `allow fail-open io` in place of the warning.
+- A deny-log line written by this build starts with the word 'quoted', then the argv.
+  An older line has no such word.
+  A shell -c script on an older line stays one word, even when it holds a quote.
+  So bash -c cat '/a b' is still that script, not a command whose $0 is /a b.
+- A read of a curl config file now warns as `reads-credential`, and inline program text that names one asks with `credential-mention`.
+  The names are `.curlrc` and `_curlrc` anywhere, and `curlrc` with no dot under `.config` or `$XDG_CONFIG_HOME`, which cover every file curl 7.x to 8.23.0 reads by default, including `~/.config/curlrc` from curl 7.82.0 and `$XDG_CONFIG_HOME/curlrc` from 8.10.0.
+  `_curlrc` was the only name on Windows, and on MS-DOS from 7.10.6, before 7.66.0, and is the Windows-only second choice after `.curlrc` from 7.66.0.
+  A bare `curlrc` elsewhere, such as `tests/fixtures/curlrc` or a search word, stays allowed.
+- On macOS, a check run under tmux, over ssh, or in a known terminal now adds `ancestry=person`, as on Linux.
+  Terminal and iTerm2 count as terminals.
+  Policyd had looked up the parent processes in /proc, which macOS does not have.
+- On macOS, a consent or `LJOS_USER_ALLOW` file the current user can write is now ignored, as on Linux.
+  It was honoured there because policyd read the user id from /proc, which macOS does not have.
+- The deny log single-quotes a word with a space, a quote, or a shell character in it.
+  So replay judges the argv that was logged.
+  A line with no quote characters still splits as before.
+- The pattern of `grep`, `egrep` and `fgrep`, the script of `sed`, `awk` and `gawk`, and the filter of `jq` and `yq` are no longer read as file paths, so `grep -rn '.netrc' src/` is allowed.
+  A pattern given with `-e` or `--regexp`, or a script with `-e` or `--expression`, leaves every operand a file.
+  The files they read still warn as `reads-credential`, including a `-f` pattern or program file and a `jq --rawfile` or `--slurpfile` file, so `grep x ~/.netrc` warns.
+- When `exec` panics while reading its own flags, it runs the command.
+  It prints `allow`, `fail-open` and `user_allows` on stderr.
+  The line had been printed on stdout, and the command did not run.
+- With no deny-log path set the old code printed nothing; the empty path came only from LJOS_POLICYD_DENY_LOG="".
+  Now, with no HOME, XDG_STATE_HOME or deny-log variable, every hit prints a new stderr line.
+- `AUDIT.md` counts the Rust with `wc -l` from the tree.
+  The bash lexer row names the modules the lexer lives in.
+- `exec` reads `block-on-warning` from the `--config` file, as `check --config` already does.
+  By default the setting is off, and `exec` prints the warning, runs the command, and exits with the command's status.
+  With it on, `exec` prints the warning, says on stderr that the command was not run, and exits 2.
+- `git branch -d` and `git branch -D` warn as `git-branch-delete`. A local branch delete is not stopped.
+- `replay` counts lines that still warn apart from lines that now allow.
+  It names a rewrite, a user rule, consent, or a fail-open.
+  The summary had treated every verdict as freed, so it was always N of N.
+- `seats.toml` and `ljos.toml` under `.config/ljos` are allowed when a directory above them only contains a credential name, such as `~/x.netrc.d/.config/ljos/seats.toml` or `~/.ssh-notes/.config/ljos/ljos.toml`.
+  A credential name there now has to be a whole path part, as it does for every other path.
+
+### Documentation
+
+- Fail-open text no longer names a missing daemon, because `LJOS_POLICYD_DAEMON` is not read.
+  The git lookup limit stays at 300 ms, and its comment says that nothing in the repo derives it from git.
+- The README verb table now has a row for help and its flags.
+- The README, `AUDIT.md` and the docs now show the lines the binary prints, and CI checks them.
+- The deny log section names the stderr line `deny log not written: <no path>: no log path is set` when no path is set.
+- The shell check comment names the table, then phronesis on a plain allow, then the cap label.
+  The unused depth argument is gone.
+- `capnp` and `check-mail` do not read `block-on-warning`.
+
+### Miscellaneous
+
+- A fresh HOME in the deny-log check left XDG_CONFIG_HOME set, so the guard watched another config directory than the tests wrote.
+  Any fresh HOME must also set or unset XDG_CONFIG_HOME and XDG_DATA_HOME.
+- Continuous integration (CI) checks the crate with the rust-version in Cargo.toml.
+  The license allow-list keeps only licenses a dependency uses.
+- Tests and `cargo run` append denies to `target/test-deny.log` instead of the developer deny log.
+  The installed binary still uses `$XDG_STATE_HOME/ljos-policyd/deny.log`, or `~/.local/state/ljos-policyd/deny.log`.
+- The code-point mail test judges the ends of each category and script run, so a debug suite finishes in a few seconds.
+- The documented samples match the usage line that points to the README verb table, and the samples check passes again.
+- The exec sample stays on one warning, and the reference pages match the org sources.
+  The version-copy check imports its scripts in any file order.
+- The seat-guard tests take the ljos config directory from `XDG_CONFIG_HOME` when it is set.
+  The guard does the same.
+- release.yml checks the tag against Cargo.toml before it builds archives, and the release text says a rule warns.
+
+
 ## Unreleased
 
 ### Fixes

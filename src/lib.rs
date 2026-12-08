@@ -13,14 +13,15 @@ pub mod util_capnp;
 #[path = "schema/policy_capnp.rs"]
 pub mod policy_capnp;
 
+mod agentic;
 mod ask;
-mod client;
 mod credential;
 mod delete;
 mod deny_log;
 mod dirs;
 mod disk;
 mod envelope;
+pub mod explain;
 mod feed;
 mod fetch;
 mod git;
@@ -39,19 +40,23 @@ mod seat;
 mod shells;
 mod subst;
 mod table;
+pub mod unicode;
 mod words;
 mod wrappers;
 mod writes;
 
-pub use client::{probe_daemon, CONNECT_TIMEOUT};
+pub use agentic::{scan_agentic, AgenticFinding};
 
 pub use deny_log::{deny_log_path, replay_argv, set_thread_deny_log};
 
+pub use explain::{explain_argv, ExplainTrace, StageTrace};
+
 pub use open::{allow_annotation, default_consent_path, fault, judge_bytes, missing_tool, Context};
 
-pub use seat::{code_name, token_for};
+pub use seat::{code_name, enable_inline_phronesis, token_for};
 
 pub use envelope::{check_mail_argv, check_mail_bytes, MailReason, MailVerdict, MAIL_MESSAGE_MAX};
+pub use unicode::{scan_unicode, SmuggleKind, UnicodeFinding};
 
 use std::borrow::Cow;
 
@@ -132,6 +137,8 @@ fn verdict_line(argv: &[String], d: &Checked) -> String {
         }
         return format!("allow\t{kind}\t{}", one_line(rest));
     }
+    let shell = one_word_shell_line(argv);
+    let argv = shell.as_ref();
     match d.decision {
         Decision::Allow => match rewrite::rewrite_command(argv) {
             Some(line) => format!("allow\trewrite\t{line}"),
@@ -197,6 +204,31 @@ pub fn check_with(argv: &[String], ctx: &open::Context) -> Checked {
     check_with_logged(argv, ctx, true)
 }
 
+/// A one-word argv whose word holds whitespace or a shell operator is a
+/// command line passed whole. No program has that name, so it is judged
+/// as `sh -c` of the word. Any other argv is the program and its
+/// arguments: a sentence passed as one argument of a longer line stays
+/// that argument.
+fn one_word_shell_line(argv: &[String]) -> Cow<'_, [String]> {
+    let [word] = argv else {
+        return Cow::Borrowed(argv);
+    };
+    if !word_holds_shell_syntax(word) {
+        return Cow::Borrowed(argv);
+    }
+    Cow::Owned(vec!["sh".to_string(), "-c".to_string(), word.clone()])
+}
+
+/// Whitespace, or a POSIX control or redirection operator.
+///
+/// The shell lexer splits on whitespace and on `;`, `|` and `&`. `<` and
+/// `>` redirect, and `(` `)` group a command. `{` and `}` are reserved
+/// words, so a brace in one argument is not a shell line by itself.
+fn word_holds_shell_syntax(word: &str) -> bool {
+    word.chars()
+        .any(|c| c.is_whitespace() || matches!(c, '&' | ';' | '|' | '(' | ')' | '<' | '>'))
+}
+
 fn check_with_logged(argv: &[String], ctx: &open::Context, log: bool) -> Checked {
     if let Some(rule) = person::allows(argv) {
         return Checked {
@@ -211,18 +243,19 @@ fn check_with_logged(argv: &[String], ctx: &open::Context, log: bool) -> Checked
         Ok(Some(why)) => return open::allow_checked("fail-open", why),
         Ok(None) => {}
     }
-    let parsed =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| open::script_unparsed(argv)));
+    // The caller's argv stays what the deny log records. The judgment
+    // reads a one-word shell line as `sh -c` of that word.
+    let shell = one_word_shell_line(argv);
+    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        open::script_unparsed(shell.as_ref())
+    }));
     match parsed {
         Err(_) => return open::allow_checked("fail-open", "script_unparsed"),
         Ok(true) => return open::allow_checked("fail-open", "parse failure"),
         Ok(false) => {}
     }
-    let owned = argv.to_vec();
-    let logged = owned.clone();
-    let ctx = ctx.clone();
-    let checked = open::bounded(move || {
-        let owned = elide_c_scripts(&owned);
+    let checked = open::bounded(|| {
+        let owned = elide_c_scripts(shell.as_ref());
         let cwd = std::env::current_dir().unwrap_or_default();
         SPELLED.with(|s| s.borrow_mut().clear());
         start_line(&owned);
@@ -232,17 +265,25 @@ fn check_with_logged(argv: &[String], ctx: &open::Context, log: bool) -> Checked
             slot.extend(owned.iter().filter(|w| w.contains(['$', '`'])).cloned());
         });
         bump_spell_gen();
-        let raw = check_shell_in(&owned, &cwd, 0);
-        open::publish(&owned, raw, &ctx)
+        let raw = check_shell_in(&owned, &cwd);
+        open::publish(&owned, raw, ctx)
     });
     if log && checked.decision == Decision::Deny {
         let wrote = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            log_deny(&logged, checked.token.as_ref())
+            log_deny(argv, checked.token.as_ref())
         }));
-        match wrote {
-            Err(_) => return open::allow_checked("fail-open", "log_deny"),
-            Ok(Err(_)) => return open::allow_checked("fail-open", "io"),
-            Ok(Ok(())) => {}
+        let failed = match wrote {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(e.to_string()),
+            Err(_) => Some("internal error".to_string()),
+        };
+        if let Some(why) = failed {
+            // A missing path displays as nothing, so the line would read
+            // "deny log not written: : ...". Name that no path is set.
+            match deny_log_path().filter(|p| !p.as_os_str().is_empty()) {
+                Some(path) => eprintln!("deny log not written: {}: {why}", path.display()),
+                None => eprintln!("deny log not written: <no path>: {why}"),
+            }
         }
     }
     checked
@@ -274,6 +315,12 @@ thread_local! {
     /// passed as it is. Bash brace-expands only a word with a bare `{`.
     static BRACED: std::cell::RefCell<std::collections::HashMap<String, bool>> =
         std::cell::RefCell::default();
+    /// Set when a cap stops the walk. Applied once the check has a plain
+    /// allow, so a real hit is not replaced by the label.
+    static CAP_LABEL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    /// Set when a brace recognizer stops at [`words::BRACE_CAP`], then read by
+    /// the caller that still has the word.
+    static BRACE_OVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A here-document body as [`HEREDOC_RAW`] keeps it.
@@ -303,9 +350,7 @@ fn braced(w: &str, bare: bool) {
     });
 }
 
-/// The text of the literal here-document closed by `delim` whose body
-/// split into `words`. Only where every body read this check with those
-/// words was literal, and all of them were written alike.
+/// Bump [`SPELL_GEN`] so a reused command judgment is valid only for the map it was made under.
 fn bump_spell_gen() {
     SPELL_GEN.with(|g| g.set(g.get().wrapping_add(1)));
 }
@@ -331,9 +376,9 @@ fn spelled(w: &str, quoted: bool) {
     }
 }
 
-/// How many runner levels deep (`make a` whose recipe runs `npm run b`)
-/// script targets are read before the line is judged as written.
-fn check_shell_in(argv: &[String], cwd: &std::path::Path, depth: usize) -> Checked {
+/// The table, then phronesis on a plain allow, then the cap label.
+fn check_shell_in(argv: &[String], cwd: &std::path::Path) -> Checked {
+    clear_cap_label();
     let parent = Scratch {
         root: Some(cwd.to_path_buf()),
         work: Some(cwd.to_path_buf()),
@@ -349,8 +394,88 @@ fn check_shell_in(argv: &[String], cwd: &std::path::Path, depth: usize) -> Check
     } else {
         table
     };
-    let _ = depth;
-    table
+    with_cap_label(table)
+}
+
+fn clear_cap_label() {
+    CAP_LABEL.with(|s| s.set(None));
+    BRACE_OVER.with(|s| s.set(false));
+}
+
+pub(crate) fn note_cap_label(label: &'static str) {
+    CAP_LABEL.with(|s| {
+        if s.get().is_none() {
+            s.set(Some(label));
+        }
+    });
+}
+
+/// A plain allow becomes `label` when a cap stopped the walk. A hit
+/// already on the line stays: the cap is not a refusal and it does not
+/// hide one.
+fn with_cap_label(checked: Checked) -> Checked {
+    let label = CAP_LABEL.with(|s| s.replace(None));
+    match label {
+        Some(label)
+            if checked.decision == Decision::Allow && open::noted(&checked.token).is_none() =>
+        {
+            open::warn_checked(label)
+        }
+        _ => checked,
+    }
+}
+
+pub(crate) fn mark_brace_over() {
+    BRACE_OVER.with(|s| s.set(true));
+}
+
+pub(crate) fn take_brace_over() -> bool {
+    BRACE_OVER.with(|s| s.replace(false))
+}
+
+/// `word` had a `{` outside quotes, so the shell would expand it.
+pub(crate) fn bare_brace_word(word: &str) -> bool {
+    BRACED.with(|s| s.borrow().get(word).copied().unwrap_or(false))
+}
+
+/// Decoded Cap'n `PolicyDecision`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedDecision {
+    pub decision: Decision,
+    pub code: PolicyReason,
+    pub reason: String,
+}
+
+impl DecodedDecision {
+    /// Render the typed decision as the single-line hook verdict string.
+    #[must_use]
+    pub fn verdict_line(&self) -> String {
+        match self.decision {
+            Decision::Deny => {
+                if let Some(hit) = self.reason.strip_prefix("warn\t") {
+                    format!("deny\t{}", one_line_keep_tabs(hit))
+                } else if self.reason.is_empty() {
+                    "deny".into()
+                } else {
+                    format!("deny\t{}", one_line_keep_tabs(&self.reason))
+                }
+            }
+            Decision::Allow => {
+                if self.reason.is_empty() || self.reason == "allow" || !self.reason.contains('\t') {
+                    "allow".into()
+                } else {
+                    format!("allow\t{}", one_line_keep_tabs(&self.reason))
+                }
+            }
+            Decision::Prompt => open::allow_annotation(&self.reason),
+        }
+    }
+}
+
+fn one_line_keep_tabs(s: &str) -> String {
+    s.chars()
+        .map(|c| if c == '\t' || !c.is_control() { c } else { ' ' })
+        .collect()
 }
 
 /// The typed decision is allow. A warn line keeps the rule and the warning
@@ -372,17 +497,107 @@ fn encoded_fields(c: &Checked) -> (Decision, String) {
     }
 }
 
-/// Packed Cap'n `PolicyDecision` (phronesis result shape).
-pub fn encode_decision(c: &Checked) -> capnp::Result<Vec<u8>> {
+fn write_policy_decision(
+    decision: Decision,
+    code: PolicyReason,
+    reason: &str,
+) -> capnp::Result<Vec<u8>> {
     let mut message = capnp::message::Builder::new_default();
     let mut root = message.init_root::<policy_capnp::policy_decision::Builder>();
-    let (decision, reason) = encoded_fields(c);
     root.set_decision(decision);
-    root.set_code(c.code);
-    root.set_reason(&reason);
+    root.set_code(code);
+    root.set_reason(reason);
     let mut out = Vec::new();
     capnp::serialize::write_message(&mut out, &message)?;
     Ok(out)
+}
+
+/// Packed Cap'n `PolicyDecision` (phronesis result shape).
+pub fn encode_decision(c: &Checked) -> capnp::Result<Vec<u8>> {
+    let (decision, reason) = encoded_fields(c);
+    write_policy_decision(decision, c.code, &reason)
+}
+
+/// Packed Cap'n `PolicyDecision` with full `check` parity: preserves uv rewrites
+/// and honors `block_on_warning`, returning `(bytes, blocked)`.
+pub fn encode_verdict(
+    argv: &[String],
+    c: &Checked,
+    block_on_warning: bool,
+) -> capnp::Result<(Vec<u8>, bool)> {
+    let line = verdict_line(argv, c);
+    if let Some(hit) = line.strip_prefix("allow\twarn\t") {
+        let reason = format!("warn\t{hit}");
+        if block_on_warning {
+            let bytes = write_policy_decision(Decision::Deny, c.code, &reason)?;
+            return Ok((bytes, true));
+        }
+        let bytes = write_policy_decision(Decision::Allow, c.code, &reason)?;
+        return Ok((bytes, false));
+    }
+    if let Some(rest) = line.strip_prefix("allow\t") {
+        let bytes = write_policy_decision(Decision::Allow, c.code, rest)?;
+        return Ok((bytes, false));
+    }
+    let bytes = write_policy_decision(Decision::Allow, c.code, "allow")?;
+    Ok((bytes, false))
+}
+
+/// Packed fail-open Cap'n `PolicyDecision`.
+pub fn encode_fail_open(reason: &str) -> capnp::Result<Vec<u8>> {
+    let text = format!("fail-open\t{}", one_line(reason));
+    write_policy_decision(Decision::Allow, PolicyReason::Unspecified, &text)
+}
+
+/// Decode a Cap'n `PolicyDecision` written by [`encode_decision`],
+/// [`encode_verdict`], or [`encode_fail_open`].
+pub fn decode_decision(bytes: &[u8]) -> capnp::Result<DecodedDecision> {
+    let mut cursor = std::io::Cursor::new(bytes);
+    let msg = capnp::serialize::read_message(&mut cursor, capnp::message::ReaderOptions::new())?;
+    let root = msg.get_root::<policy_capnp::policy_decision::Reader<'_>>()?;
+    let decision = root.get_decision().unwrap_or(Decision::Allow);
+    let code = root.get_code().unwrap_or(PolicyReason::Unspecified);
+    let reason = root.get_reason()?.to_str()?.to_string();
+    Ok(DecodedDecision {
+        decision,
+        code,
+        reason,
+    })
+}
+
+/// Encode a Cap'n `ShellCheck` request (phronesis request shape).
+pub fn encode_shell_check_request(argv: &[String], cwd: &str) -> capnp::Result<Vec<u8>> {
+    let mut message = capnp::message::Builder::new_default();
+    let mut root = message.init_root::<policy_capnp::shell_check::Builder>();
+    {
+        let mut id = root.reborrow().init_agent_id();
+        id.set_hi(0);
+        id.set_lo(1);
+    }
+    root.set_cwd(cwd);
+    {
+        let mut list = root.reborrow().init_argv(argv.len() as u32);
+        for (i, a) in argv.iter().enumerate() {
+            list.set(i as u32, a);
+        }
+    }
+    let mut out = Vec::new();
+    capnp::serialize::write_message(&mut out, &message)?;
+    Ok(out)
+}
+
+/// Decode a Cap'n `ShellCheck` request into `(argv, cwd)`.
+pub fn decode_shell_check_request(bytes: &[u8]) -> capnp::Result<(Vec<String>, String)> {
+    let mut cursor = std::io::Cursor::new(bytes);
+    let msg = capnp::serialize::read_message(&mut cursor, capnp::message::ReaderOptions::new())?;
+    let root = msg.get_root::<policy_capnp::shell_check::Reader<'_>>()?;
+    let cwd = root.get_cwd()?.to_str()?.to_string();
+    let list = root.get_argv()?;
+    let mut argv = Vec::with_capacity(list.len() as usize);
+    for i in 0..list.len() {
+        argv.push(list.get(i)?.to_str()?.to_string());
+    }
+    Ok((argv, cwd))
 }
 
 #[cfg(all(has_phronesis, test))]

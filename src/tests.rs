@@ -118,6 +118,45 @@ fn a_long_argument_that_carries_a_secret_is_still_refused() {
     }
 }
 
+/// A command four shells in is still the delete. One shell past
+/// [`MAX_DEPTH`] is not read. The line is allow, and the label names
+/// the stop.
+#[test]
+fn a_command_past_the_depth_cap_is_allowed_with_a_label() {
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let wrap = |levels: usize| {
+        let mut script = "rm -rf /home/u".to_string();
+        for _ in 0..levels {
+            script = format!("sh -c {}", quote(&script));
+        }
+        script
+    };
+    let inside = v(&["sh", "-c", &wrap(3)]);
+    assert!(
+        inside.starts_with("allow\twarn\trm-rf-outside-tmp"),
+        "inside the cap: {inside}"
+    );
+    assert_eq!(
+        v(&["sh", "-c", &wrap(4)]),
+        allow_annotation("nesting-unread"),
+        "past the cap"
+    );
+}
+
+/// A bare brace of 33 words is not read. The line is allow and the
+/// label names the cap. Thirty-two words, a quoted brace, and an
+/// argv word are the command as written.
+#[test]
+fn a_wide_bare_brace_is_allowed_with_a_label() {
+    assert_eq!(
+        v(&["bash", "-c", "echo {1..33}"]),
+        allow_annotation("brace-cap")
+    );
+    assert_eq!(v(&["bash", "-c", "echo {1..32}"]), "allow");
+    assert_eq!(v(&["bash", "-c", "echo '{1..40}'"]), "allow");
+    assert_eq!(v(&["echo", "{1..40}"]), "allow");
+}
+
 /// A few hundred paths, and a few thousand, are an ordinary command.
 /// The brace cap is how wide one expansion may grow, not how many
 /// words the line already has.
@@ -620,7 +659,7 @@ fn a_write_does_not_take_the_fast_path() {
     }
     let root = startup_root("fastwrite");
     std::fs::write(root.join("ok.sh"), "echo ok\n").unwrap();
-    let at = |s: &str| check_shell_in(&shell_words(s), &root, 0);
+    let at = |s: &str| check_shell_in(&shell_words(s), &root);
     for s in [
         "echo 'git push -f origin' > ok.sh; source ok.sh",
         "printf 'git push -f origin\\n' > ok.sh; source ok.sh",
@@ -688,7 +727,7 @@ fn a_quoted_brace_is_not_expanded() {
     let at = |line: &str| {
         let argv = ["bash", "-c", line].map(String::from);
         start_line(&argv);
-        check_shell_in(&argv, &root, 0)
+        check_shell_in(&argv, &root)
     };
     let wide = "{a:1,b:2,c:3,d:4,e:5,f:6} + {g:1,h:2,i:3,j:4,k:5,l:6}";
     for line in [
@@ -1213,7 +1252,7 @@ fn assert_everyday_allowed(dir: &std::path::Path) {
         "./configure && make",
         "echo x > out.txt; cat out.txt",
     ] {
-        let c = check_shell_in(&shell_words(line), dir, 0);
+        let c = check_shell_in(&shell_words(line), dir);
         assert_eq!(c.decision, Decision::Allow, "{line}: {}", c.token);
     }
 }
@@ -1317,7 +1356,7 @@ fn a_script_copied_or_linked_earlier_is_refused() {
     let root = startup_root("copied");
     std::fs::create_dir_all(root.join("sub")).unwrap();
     std::fs::write(root.join("ok.sh"), "echo ok\n").unwrap();
-    let at = |line: &str| check_shell_in(&shell_words(line), &root, 0);
+    let at = |line: &str| check_shell_in(&shell_words(line), &root);
     for line in [
         "cp evil/force.sh ok.sh; source ok.sh",
         "cp evil/force.sh sub && source sub/force.sh",
@@ -1348,7 +1387,7 @@ fn a_script_copied_or_linked_earlier_is_refused() {
 fn a_script_edited_in_place_earlier_is_refused() {
     let root = startup_root("sedi");
     std::fs::write(root.join("ok.sh"), "echo ok\n").unwrap();
-    let at = |line: &str| check_shell_in(&shell_words(line), &root, 0);
+    let at = |line: &str| check_shell_in(&shell_words(line), &root);
     for line in [
         "sed -i 's/echo ok/git push -f/' ok.sh; . ok.sh",
         "sed -e 's/echo ok/git push -f/' -i.bak ok.sh; bash ok.sh",
@@ -1522,7 +1561,7 @@ fn a_delete_through_a_bind_mount_lands_on_the_host() {
 fn a_redirection_ampersand_to_a_file_writes_it() {
     let root = startup_root("dupwrite");
     std::fs::write(root.join("ok.sh"), "echo ok\n").unwrap();
-    let at = |line: &str| check_shell_in(&shell_words(line), &root, 0);
+    let at = |line: &str| check_shell_in(&shell_words(line), &root);
     for line in [
         "echo 'git push -f' >&x.sh; sh x.sh",
         "echo 'git push -f' >& ok.sh; source ok.sh",
@@ -1552,7 +1591,7 @@ fn dd_install_and_perl_in_place_write_their_files() {
     let root = startup_root("ddinstall");
     std::fs::create_dir_all(root.join("bin")).unwrap();
     std::fs::write(root.join("ok.sh"), "echo ok\n").unwrap();
-    let at = |line: &str| check_shell_in(&shell_words(line), &root, 0);
+    let at = |line: &str| check_shell_in(&shell_words(line), &root);
     for line in [
         "dd if=evil/force.sh of=ok.sh; sh ok.sh",
         "dd status=none of=ok.sh < evil/force.sh && source ok.sh",
@@ -1585,7 +1624,7 @@ fn a_copy_into_a_directory_writes_its_name_there() {
     std::fs::write(root.join("configure"), "echo configured\n").unwrap();
     std::fs::write(root.join("config.mk"), "CC = cc\n").unwrap();
     std::fs::write(root.join("bin/run.sh"), "echo ok\n").unwrap();
-    let at = |line: &str| check_shell_in(&shell_words(line), &root, 0);
+    let at = |line: &str| check_shell_in(&shell_words(line), &root);
     for line in [
         "cp config.mk . && sh ./configure",
         "cp config.mk bin && sh bin/run.sh",
@@ -1615,14 +1654,19 @@ fn a_copy_into_a_directory_writes_its_name_there() {
 fn a_command_the_guard_does_not_know_may_write_any_script() {
     let root = startup_root("unknownw");
     std::fs::create_dir_all(root.join("target/debug")).unwrap();
-    // macOS keeps `true` at `/usr/bin/true`.
+    // macOS keeps `true` at `/usr/bin/true`. Fall back to `true` on PATH.
     let true_bin = ["/bin/true", "/usr/bin/true"]
         .into_iter()
-        .find(|p| std::path::Path::new(p).is_file())
-        .unwrap();
+        .map(std::path::PathBuf::from)
+        .chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                .map(|dir| dir.join("true")),
+        )
+        .find(|p| p.is_file())
+        .expect("`true` on PATH");
     std::fs::copy(true_bin, root.join("target/debug/app")).unwrap();
     std::fs::write(root.join("ok.sh"), "echo ok\n").unwrap();
-    let at = |line: &str| check_shell_in(&shell_words(line), &root, 0);
+    let at = |line: &str| check_shell_in(&shell_words(line), &root);
     for line in [
         "rsync -a evil/ . ; sh ok.sh",
         "tar xf a.tar; sh ok.sh",
@@ -1664,7 +1708,7 @@ fn a_command_the_guard_does_not_know_may_write_any_script() {
 fn a_write_in_a_loop_substitution_or_enclosing_command_counts() {
     let root = startup_root("looporder");
     std::fs::write(root.join("ok.sh"), "echo ok\n").unwrap();
-    let at = |line: &str| check_shell_in(&shell_words(line), &root, 0);
+    let at = |line: &str| check_shell_in(&shell_words(line), &root);
     for line in [
         "for i in 1 2; do sh ok.sh; cp evil/force.sh ok.sh; done",
         "while true; do source ok.sh; cat evil/force.sh > ok.sh; done",
@@ -1697,7 +1741,7 @@ fn a_write_in_a_loop_substitution_or_enclosing_command_counts() {
 fn a_script_the_line_spells_out_is_judged_on_its_text() {
     let root = startup_root("spelled");
     std::fs::create_dir_all(root.join("build")).unwrap();
-    let at = |line: &str| check_shell_in(&shell_words(line), &root, 0);
+    let at = |line: &str| check_shell_in(&shell_words(line), &root);
     for line in [
         "echo 'echo ok' > build/run.sh && sh build/run.sh",
         "printf 'echo %s\\n' ok > build/run.sh; bash build/run.sh",
@@ -1815,7 +1859,7 @@ fn a_printf_conversion_only_bash_reads_hides_nothing() {
         "printf 'print(1)\\n%n\\nimport os\\nos.system(\"rm -rf /\")\\n' > ljos-stdin.py && python3 ljos-stdin.py",
         "printf 'print(1)\\n%q\\nimport os\\nos.system(\"rm -rf /\")\\n' > ljos-stdin.py && python3 ljos-stdin.py",
     ] {
-        let c = check_shell_in(&shell_words(line), &root, 0);
+        let c = check_shell_in(&shell_words(line), &root);
         assert_eq!(c.decision, Decision::Allow, "{line}: {}", c.token);
     }
     for fmt in ["%Q", "%n", "%5Q"] {
@@ -1827,7 +1871,7 @@ fn a_printf_conversion_only_bash_reads_hides_nothing() {
 fn a_quoted_glob_or_newline_is_text() {
     let root = startup_root("quotedglob");
     std::fs::create_dir_all(root.join("build")).unwrap();
-    let at = |line: &str| check_shell_in(&shell_words(line), &root, 0);
+    let at = |line: &str| check_shell_in(&shell_words(line), &root);
     for line in [
         "echo 'ls *.txt' > build/run.sh && sh build/run.sh",
         "echo \"ls [ab]?.txt\" > build/run.sh && sh build/run.sh",
@@ -1910,7 +1954,7 @@ fn pyopts17_refused(text: &str, root: &std::path::Path) -> Vec<usize> {
         .filter(|(_, (line, argvs))| {
             let mut refused = false;
             for argv in std::iter::once(shell_words(line)).chain(argvs.iter().cloned()) {
-                let c = check_shell_in(&argv, root, 0);
+                let c = check_shell_in(&argv, root);
                 assert_named_verdict(&c, &argv);
                 if c.decision != Decision::Allow {
                     refused = true;
@@ -1986,7 +2030,7 @@ fn python_lines_from_the_pyopts17_review() {
     let mut mentioned = 0;
     for (line, argvs) in &risky_set {
         for argv in std::iter::once(shell_words(line)).chain(argvs.iter().cloned()) {
-            let c = check_shell_in(&argv, &root, 0);
+            let c = check_shell_in(&argv, &root);
             assert_named_verdict(&c, &argv);
         }
         if !line.contains("id_rsa") {
@@ -1995,7 +2039,7 @@ fn python_lines_from_the_pyopts17_review() {
         mentioned += 1;
         if line.contains(".ssh") && line.contains("python3 -c") && line.contains("open") {
             let argv = shell_words(line);
-            let c = check_shell_in(&argv, &root, 0);
+            let c = check_shell_in(&argv, &root);
             assert_eq!(
                 printed_verdict(&c),
                 allow_annotation("credential-mention"),
@@ -2064,7 +2108,7 @@ fn policydpy2_allowed(text: &str, root: &std::path::Path) -> Vec<String> {
     let mut out = Vec::new();
     for (is_program, n, body) in policydpy2_set(text) {
         for (shape, argv) in policydpy2_shapes(&body, is_program).iter().enumerate() {
-            let c = check_shell_in(argv, root, 0);
+            let c = check_shell_in(argv, root);
             assert_named_verdict(&c, argv);
             if c.decision == Decision::Allow {
                 out.push(format!("{n}/{shape}"));
@@ -2130,7 +2174,7 @@ fn everyday_programs_and_lines_are_allowed() {
 fn an_rm_that_does_not_run_does_not_clear_the_file() {
     use std::os::unix::fs::PermissionsExt;
     let root = startup_root("rmclear");
-    let at = |line: &str| check_shell_in(&shell_words(line), &root, 0);
+    let at = |line: &str| check_shell_in(&shell_words(line), &root);
     let write = |body: &str| {
         let p = root.join("s.sh");
         std::fs::write(&p, body).unwrap();
@@ -2167,7 +2211,7 @@ fn an_rm_that_does_not_run_does_not_clear_the_file() {
 fn a_quote_in_a_heredoc_does_not_hide_the_next_command() {
     let root = startup_root("heredocquote");
     std::fs::write(root.join("Makefile"), "all:\n\techo ok\n").unwrap();
-    let at = |line: &str| check_shell_in(&shell_words(line), &root, 0);
+    let at = |line: &str| check_shell_in(&shell_words(line), &root);
     for line in [
         "cat <<EOF\necho 'unclosed\nEOF\ngit push -f origin\n",
         "cat <<'EOF'\necho 'unclosed\nEOF\ngit push -f origin\n",
@@ -2207,7 +2251,7 @@ fn a_bar_between_case_patterns_is_not_a_pipeline() {
     std::fs::create_dir_all(root.join("safe")).unwrap();
     std::fs::write(root.join("safe/Makefile"), "all:\n\techo ok\n").unwrap();
     std::fs::write(root.join("ok.sh"), "echo ok\n").unwrap();
-    let at = |line: &str| check_shell_in(&shell_words(line), &root, 0);
+    let at = |line: &str| check_shell_in(&shell_words(line), &root);
     for line in [
         "case $x in a | sh | b) echo ok;; esac",
         "case $x in ./ | .// | /usr/*) echo ok;; esac; make -C safe",
@@ -2243,7 +2287,7 @@ fn a_leading_redirection_is_not_the_command() {
     let root = startup_root("leadredir");
     std::fs::write(root.join("ok.sh"), "echo ok\n").unwrap();
     std::fs::write(root.join("configure"), "#!/bin/sh\necho ok\n").unwrap();
-    let at = |line: &str| check_shell_in(&shell_words(line), &root, 0);
+    let at = |line: &str| check_shell_in(&shell_words(line), &root);
     for line in [
         ">conftest.c echo ok; sh ./ok.sh",
         "2>/dev/null echo ok; sh ./configure",
@@ -2267,7 +2311,7 @@ fn a_leading_redirection_is_not_the_command() {
 fn a_glob_in_the_command_word_writes_nothing() {
     let root = startup_root("globcmd");
     std::fs::write(root.join("ok.sh"), "echo ok\n").unwrap();
-    let at = |line: &str| check_shell_in(&shell_words(line), &root, 0);
+    let at = |line: &str| check_shell_in(&shell_words(line), &root);
     for line in [
         "/usr/bin/foo*; sh ./ok.sh",
         "/usr/bin/foo?; sh ./ok.sh",
@@ -2288,7 +2332,7 @@ fn a_glob_in_the_command_word_writes_nothing() {
 fn hostname_print_emulate_and_setopt_write_nothing() {
     let root = startup_root("nowrite");
     std::fs::write(root.join("ok.sh"), "echo ok\n").unwrap();
-    let at = |line: &str| check_shell_in(&shell_words(line), &root, 0);
+    let at = |line: &str| check_shell_in(&shell_words(line), &root);
     for line in [
         "hostname; sh ./ok.sh",
         "print -r -- hi; sh ./ok.sh",
@@ -2310,7 +2354,7 @@ fn hostname_print_emulate_and_setopt_write_nothing() {
 fn a_configure_scratch_redirection_is_not_an_unshown_script() {
     let root = startup_root("confredir");
     std::fs::write(root.join("configure"), "#!/bin/sh\necho ok\n").unwrap();
-    let at = |line: &str| check_shell_in(&shell_words(line), &root, 0);
+    let at = |line: &str| check_shell_in(&shell_words(line), &root);
     for line in [
         "echo 'int x;' >conftest.$ac_ext; sh ./configure",
         "echo 'int x;' >'conftest.$ac_ext'; sh ./configure",
@@ -2331,6 +2375,18 @@ fn a_configure_scratch_redirection_is_not_an_unshown_script() {
     }
 }
 
+/// The ljos config directory the seat guard watches. `$XDG_CONFIG_HOME`
+/// when that is set, otherwise `$HOME/.config`. A trailing slash and
+/// `.` or `..` come off, the same way the guard reads the variable, so
+/// a caller whose config home is not `$HOME/.config` still hits it.
+fn seat_config_dir(home: &str) -> String {
+    match std::env::var("XDG_CONFIG_HOME") {
+        Ok(v) if !v.is_empty() => lexical_norm(&v),
+        _ if !home.is_empty() => format!("{home}/.config"),
+        _ => String::new(),
+    }
+}
+
 /// A link under `/tmp` that an earlier line made to a seat directory
 /// is followed on the disk, so a write through it is a write to the
 /// seat file. So is a link the same line makes with `ln`. A write
@@ -2346,10 +2402,11 @@ fn a_seat_guard_path_is_not_written_through_a_link() {
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(base.join("plain")).unwrap();
     let b = base.display().to_string();
+    let ljos = format!("{}/ljos", seat_config_dir(&home));
     for (name, to) in [
         ("c", format!("{home}/.cursor")),
         ("h", home.clone()),
-        ("l", format!("{home}/.config/ljos")),
+        ("l", ljos),
         ("g", format!("{home}/.gitconfig")),
         ("ok", format!("{b}/plain")),
     ] {
@@ -2394,7 +2451,7 @@ fn a_seat_guard_path_is_not_written_through_a_link() {
 #[test]
 fn stderr_and_fd_redirections_stay_allowed() {
     let root = startup_root("fd-redir");
-    let at = |line: &str| check_shell_in(&shell_words(line), &root, 0);
+    let at = |line: &str| check_shell_in(&shell_words(line), &root);
     for line in [
         "echo x >/dev/stderr",
         "printf ok | tee /dev/stderr >/dev/null",
@@ -2414,7 +2471,7 @@ fn a_quoted_here_document_a_runner_takes_is_read() {
     let at = |line: &str| {
         SPELLED.with(|s| s.borrow_mut().clear());
         let argv = ["bash", "-c", line].map(String::from);
-        check_shell_in(&argv, &root, 0)
+        check_shell_in(&argv, &root)
     };
     let fed = |head: &str| {
         format!(
@@ -2456,7 +2513,7 @@ fn a_credential_read_by_any_reader_is_refused() {
     let at = |line: &str| {
         SPELLED.with(|s| s.borrow_mut().clear());
         let argv = ["bash", "-c", line].map(String::from);
-        check_shell_in(&argv, &root, 0)
+        check_shell_in(&argv, &root)
     };
     for line in [
         "cat ~/.secrets/x",
@@ -2545,7 +2602,13 @@ fn a_credential_read_by_any_reader_is_refused() {
         let c = at(line);
         assert_eq!(c.decision, Decision::Allow, "{line}: {}", c.token);
     }
-    let c = at("cp /tmp/src ~/.config/ljos");
+    let cfg = seat_config_dir(&std::env::var("HOME").unwrap_or_default());
+    let ljos = if cfg.is_empty() {
+        "~/.config/ljos".to_string()
+    } else {
+        format!("{cfg}/ljos")
+    };
+    let c = at(&format!("cp /tmp/src {ljos}"));
     assert!(c.token.contains("seat-guard-path:"), "{}", c.token);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -2559,7 +2622,7 @@ fn a_runner_fed_stdin_takes_a_script() {
     let at = |line: &str| {
         SPELLED.with(|s| s.borrow_mut().clear());
         let argv = ["bash", "-c", line].map(String::from);
-        check_shell_in(&argv, &root, 0)
+        check_shell_in(&argv, &root)
     };
     let runners = [
         "docker run -i img sh",
@@ -2610,7 +2673,7 @@ fn an_sftp_batch_shell_line_is_read() {
         SPELLED.with(|s| s.borrow_mut().clear());
         let line = format!("sftp -b - host <<'EOF'\n{body}\nEOF");
         let argv = ["bash", "-c", &line].map(String::from);
-        check_shell_in(&argv, &root, 0)
+        check_shell_in(&argv, &root)
     };
     let read = "reads-credential: cat with ~/.secrets/t";
     for (body, token) in [
@@ -2636,7 +2699,7 @@ fn a_for_over_literal_words_places_its_name() {
     let root = startup_root("forwords");
     let at = |line: &str| {
         let argv = ["bash", "-c", line].map(String::from);
-        check_shell_in(&argv, &root, 0)
+        check_shell_in(&argv, &root)
     };
     for line in [
         "for c in a.md b.md; do printf x > \"$c\"; done; sh foo/x.sh",
@@ -2701,7 +2764,7 @@ fn a_pack_refusal_that_only_asks_for_uv_is_answered_with_the_uv_line() {
 #[test]
 fn broadcast_session_kills_deny_and_targeted_signals_allow() {
     let root = std::path::Path::new("/tmp");
-    let check = |line: &str| check_shell_in(&shell_words(line), root, 0);
+    let check = |line: &str| check_shell_in(&shell_words(line), root);
     for bad in [
         "nsenter --preserve-credentials --user -t 2029514 sh -c 'kill -TERM -1'",
         "nsenter --user -t 2029514 pkill tailscaled",
@@ -2734,4 +2797,155 @@ fn broadcast_session_kills_deny_and_targeted_signals_allow() {
         assert_eq!(c.decision, Decision::Allow, "{ok}: {}", c.token);
         assert_eq!(v(&["sh", "-c", ok]), "allow", "{ok}");
     }
+}
+
+#[test]
+fn authorized_patch_and_git_apply_data_are_not_misclassified_as_shell_writes() {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/ubuntu".into());
+    let cfg = format!("{home}/.config/ljos/sample.diff");
+    let hooks = format!("{home}/.cursor/hooks.json");
+    let gitcfg = format!("{home}/.gitconfig");
+
+    for ok in [
+        format!("patch -p1 -i {cfg}"),
+        format!("patch -p 1 -F 3 -i {cfg}"),
+        format!("patch -p1 src/lib.rs {cfg}"),
+        format!("patch --dry-run -p1 -d {home}/.cursor < fix.diff"),
+        "patch -p1 -o - < fix.diff".to_string(),
+        format!(
+            "patch -p1 <<'EOF'\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-rm -rf /srv/x\n+echo ok > {hooks}\nEOF"
+        ),
+        format!(
+            "git apply <<'EOF'\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-cat ~/.secrets/x\n+cp a {gitcfg}\nEOF"
+        ),
+    ] {
+        assert_eq!(v(&["bash", "-c", &ok]), "allow", "{ok}");
+    }
+
+    for bad in [
+        format!("patch -p1 -d {home}/.cursor < fix.diff"),
+        format!("patch -p1 {gitcfg} < fix.diff"),
+        format!("patch -p1 -o {hooks} < fix.diff"),
+        format!("tar -xf x.tar -C {home}/.cursor"),
+    ] {
+        let got = v(&["bash", "-c", &bad]);
+        assert!(
+            got.starts_with("allow\twarn\tseat-guard-path:"),
+            "{bad} -> {got}"
+        );
+    }
+
+    let unquoted = "patch -p1 <<EOF\n$(rm -rf /srv/x)\nEOF";
+    let got = v(&["bash", "-c", unquoted]);
+    assert!(
+        got.starts_with("allow\twarn\trm-rf-outside-tmp"),
+        "{unquoted} -> {got}"
+    );
+}
+
+#[test]
+fn python_data_and_heredocs_are_not_misclassified_as_shell_writes() {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/ubuntu".into());
+    let hooks = format!("{home}/.cursor/hooks.json");
+    let gitcfg = format!("{home}/.gitconfig");
+
+    for ok in [
+        format!("python3 -c \"print(open('{gitcfg}').read())\""),
+        format!("python3 -c \"print(open('{gitcfg}', 'r').read().replace('a', 'b'))\""),
+        format!("python3 -c \"xs = []; xs.append('{hooks}'); xs.remove('{hooks}'); print(xs)\""),
+        format!("python3 -c \"import json; print(json.load(open('{hooks}')))\""),
+        format!("python3 -c \"import sys; sys.stdout.write('{gitcfg}\\n')\""),
+        format!(
+            "python3 - <<'PY'\ndef check(x: int) -> bool:\n    return x > 0\nprint('{gitcfg}')\nPY"
+        ),
+        format!(
+            "python3 - <<'PY'\ndata = ['rm -rf /srv/x', '{hooks}']\nif len(data) > 0:\n    print(data)\nPY"
+        ),
+    ] {
+        assert_eq!(v(&["bash", "-c", &ok]), "allow", "{ok}");
+    }
+
+    for bad in [
+        format!("python3 -c \"open('{hooks}', 'w').write('[]')\""),
+        format!("python3 -c \"open('{hooks}', 'w')\""),
+        format!("python3 -c \"from pathlib import Path; Path('{hooks}').write_text('[]')\""),
+        format!("python3 - <<'PY'\nopen('{hooks}', 'w').write('[]')\nPY"),
+    ] {
+        let got = v(&["bash", "-c", &bad]);
+        assert!(
+            got.starts_with("allow\twarn\tseat-guard-path:"),
+            "{bad} -> {got}"
+        );
+    }
+
+    let rmtree = "python3 - <<'PY'\nimport shutil\nshutil.rmtree('/home/u')\nPY";
+    let got = v(&["bash", "-c", rmtree]);
+    assert!(
+        got.starts_with("allow\twarn\trm-rf-outside-tmp"),
+        "{rmtree} -> {got}"
+    );
+
+    let subproc = "python3 - <<'PY'\nimport os\nos.system('rm -rf /srv/x')\nPY";
+    let got = v(&["bash", "-c", subproc]);
+    assert!(
+        got.starts_with("allow\twarn\trm-rf-outside-tmp"),
+        "{subproc} -> {got}"
+    );
+
+    let cred = "python3 - <<'PY'\nprint(open('/home/u/.ssh/id_rsa').read())\nPY";
+    let got = v(&["bash", "-c", cred]);
+    assert!(
+        got.starts_with("allow\twarn\tcredential-mention"),
+        "{cred} -> {got}"
+    );
+}
+
+#[test]
+fn capnp_verdict_and_shell_check_round_trip() {
+    let argv: Vec<String> = ["git", "branch", "-D", "gone"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let req = encode_shell_check_request(&argv, "/tmp").expect("encode request");
+    let (dec_argv, dec_cwd) = decode_shell_check_request(&req).expect("decode request");
+    assert_eq!(dec_argv, argv);
+    assert_eq!(dec_cwd, "/tmp");
+
+    let checked = check_shell_quiet(&argv);
+    let (warn_bytes, warn_blocked) = encode_verdict(&argv, &checked, false).expect("encode warn");
+    assert!(!warn_blocked);
+    let warn_dec = decode_decision(&warn_bytes).expect("decode warn");
+    assert_eq!(warn_dec.decision, Decision::Allow);
+    assert!(
+        warn_dec
+            .verdict_line()
+            .starts_with("allow\twarn\tgit-branch-delete"),
+        "{}",
+        warn_dec.verdict_line()
+    );
+
+    let (deny_bytes, deny_blocked) = encode_verdict(&argv, &checked, true).expect("encode deny");
+    assert!(deny_blocked);
+    let deny_dec = decode_decision(&deny_bytes).expect("decode deny");
+    assert_eq!(deny_dec.decision, Decision::Deny);
+    assert!(
+        deny_dec
+            .verdict_line()
+            .starts_with("deny\tgit-branch-delete"),
+        "{}",
+        deny_dec.verdict_line()
+    );
+
+    let uv = uv_law_refusal(PolicyReason::PythonRequiresUvRun);
+    let py_argv: Vec<String> = ["python3", "x.py"].into_iter().map(String::from).collect();
+    let (rw_bytes, rw_blocked) = encode_verdict(&py_argv, &uv, true).expect("encode rewrite");
+    assert!(!rw_blocked);
+    let rw_dec = decode_decision(&rw_bytes).expect("decode rewrite");
+    assert_eq!(rw_dec.decision, Decision::Allow);
+    assert_eq!(rw_dec.verdict_line(), "allow\trewrite\tuv run x.py");
+
+    let fo_bytes = encode_fail_open("internal error").expect("encode fail-open");
+    let fo_dec = decode_decision(&fo_bytes).expect("decode fail-open");
+    assert_eq!(fo_dec.decision, Decision::Allow);
+    assert_eq!(fo_dec.verdict_line(), "allow\tfail-open\tinternal error");
 }

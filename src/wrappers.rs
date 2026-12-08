@@ -95,7 +95,10 @@ pub(crate) const RUNNERS: &[(&str, &[&str])] = &[
     ("do", &[]),
     ("coproc", &[]),
     ("flock", &["-w", "--timeout", "-E", "--conflict-exit-code"]),
-    ("nsenter", &["-t", "--target", "-N", "--net-socket", "-W", "--wdns"]),
+    (
+        "nsenter",
+        &["-t", "--target", "-N", "--net-socket", "-W", "--wdns"],
+    ),
     (
         "unshare",
         &[

@@ -1,5 +1,6 @@
 //! A warning allows the command. `block-on-warning true` in `--config`
 //! prints `deny` with the same rule and warning, and `exec` does not run.
+//! Every fail-open line stays allow.
 //! `git branch -d` and `git branch -D` are `git-branch-delete`. Every
 //! other host-table deny rule is the same pair of lines.
 
@@ -209,6 +210,24 @@ fn a_plain_command_stays_allow_when_the_setting_is_on() {
 }
 
 #[test]
+fn an_unwritable_deny_log_does_not_hide_the_warning_from_the_setting() {
+    let path = config("log", "block-on-warning true\n");
+    let mut cmd = check(None, &["rm", "-rf", "/srv/x"]);
+    cmd.env("LJOS_POLICYD_DENY_LOG", "/dev/null/deny.log");
+    let (code, warned, _) = run(cmd);
+    assert_eq!(code, Some(0), "{warned}");
+    let hit = warned.strip_prefix("allow\twarn\t").expect(&warned);
+    let mut cmd = check(Some(&path), &["rm", "-rf", "/srv/x"]);
+    cmd.env("LJOS_POLICYD_DENY_LOG", "/dev/null/deny.log");
+    let (code, denied, _) = run(cmd);
+    assert_eq!(
+        (code, denied.as_str()),
+        (Some(2), format!("deny\t{hit}").as_str())
+    );
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
 fn a_fail_open_stays_allow_when_the_setting_is_on() {
     let path = config("gone", "block-on-warning true\n");
     assert_eq!(run(check(Some(&path), &["sudo", "id"])).0, Some(2));
@@ -295,4 +314,103 @@ fn capnp_stays_allow_for_a_warned_command() {
     );
     let reason = decision.get_reason().unwrap().to_str().unwrap();
     assert!(reason.starts_with("warn\tgit-branch-delete"), "{reason}");
+}
+
+#[test]
+fn capnp_honors_block_on_warning_user_allow_and_stdin() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let path = config("capnp-block", "block-on-warning true\n");
+    let out = Command::new(bin())
+        .args([
+            "capnp",
+            "--config",
+            path.to_str().unwrap(),
+            "--",
+            "git",
+            "branch",
+            "-D",
+            "gone",
+        ])
+        .env_remove("LJOS_POLICYD_DAEMON")
+        .output()
+        .expect("capnp block");
+    assert_eq!(out.status.code(), Some(2));
+    let dec = ljos_policyd::decode_decision(&out.stdout).expect("decode");
+    assert_eq!(dec.decision, ljos_policyd::policy_capnp::Decision::Deny);
+    assert!(
+        dec.verdict_line().starts_with("deny\tgit-branch-delete"),
+        "{}",
+        dec.verdict_line()
+    );
+
+    let out = Command::new(bin())
+        .args([
+            "capnp",
+            "--user-allow",
+            "rm -rf /srv/x",
+            "--config",
+            path.to_str().unwrap(),
+            "--",
+            "rm",
+            "-rf",
+            "/srv/x",
+        ])
+        .env_remove("LJOS_POLICYD_DAEMON")
+        .output()
+        .expect("capnp user allow");
+    assert_eq!(out.status.code(), Some(0));
+    let dec = ljos_policyd::decode_decision(&out.stdout).expect("decode");
+    assert_eq!(dec.decision, ljos_policyd::policy_capnp::Decision::Allow);
+    assert!(
+        dec.verdict_line().starts_with("allow\tuser-rule\t"),
+        "{}",
+        dec.verdict_line()
+    );
+
+    let req = ljos_policyd::encode_shell_check_request(
+        &["git".into(), "branch".into(), "-D".into(), "gone".into()],
+        "/tmp",
+    )
+    .expect("encode req");
+    let mut child = Command::new(bin())
+        .args(["capnp", "--config", path.to_str().unwrap(), "--stdin"])
+        .env_remove("LJOS_POLICYD_DAEMON")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn capnp --stdin");
+    child.stdin.take().unwrap().write_all(&req).unwrap();
+    let out = child.wait_with_output().expect("wait capnp --stdin");
+    assert_eq!(out.status.code(), Some(2));
+    let dec = ljos_policyd::decode_decision(&out.stdout).expect("decode stdin");
+    assert_eq!(dec.decision, ljos_policyd::policy_capnp::Decision::Deny);
+    assert!(
+        dec.verdict_line().starts_with("deny\tgit-branch-delete"),
+        "{}",
+        dec.verdict_line()
+    );
+
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn the_setting_still_allows_on_a_missing_daemon() {
+    let path = config("daemon", "block-on-warning true\n");
+    // 192.0.2.1 is TEST-NET-1 (RFC 5737). Policyd does not read
+    // LJOS_POLICYD_DAEMON, so a blackhole and a closed port both allow.
+    let mut cmd = check(Some(&path), &["true"]);
+    cmd.env("LJOS_POLICYD_DAEMON", "192.0.2.1:81");
+    let (code, line, _) = run(cmd);
+    assert_eq!((code, line.as_str()), (Some(0), "allow\n"));
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let mut cmd = check(Some(&path), &["true"]);
+    cmd.env("LJOS_POLICYD_DAEMON", closed.to_string());
+    let (code, line, _) = run(cmd);
+    assert_eq!((code, line.as_str()), (Some(0), "allow\n"));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
