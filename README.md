@@ -152,7 +152,7 @@ readme_release_version(cog)
 ]]] -->
 ```console
 $ ljos-policyd version
-ljos-policyd 0.7.0 (phronesis)
+ljos-policyd 0.8.0 (phronesis)
 ```
 <!-- [[[end]]] -->
 
@@ -167,7 +167,7 @@ readme_host_version(cog)
 ]]] -->
 ```console
 $ ljos-policyd version
-ljos-policyd 0.7.0 (host table)
+ljos-policyd 0.8.0 (host table)
 ```
 <!-- [[[end]]] -->
 
