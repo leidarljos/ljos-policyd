@@ -12,7 +12,7 @@
 //! caller passed, turns a hit into that allow. Ancestry is named in the
 //! reason and does not change the verdict.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -435,6 +435,8 @@ fn sentence_for(name: &str) -> &'static str {
         "python-dash-c" | "python-dash-c-denied" => "Python -c is not run through uv",
         "chmod-setuid" => "chmod or install sets the setuid or setgid bit",
         "session-kill" => "a broadcast or session-terminating signal kills the login session",
+        "nesting-unread" => "a nested command past the depth cap was not read",
+        "brace-cap" => "a brace wider than the cap was not read",
         _ => "",
     }
 }
@@ -1326,12 +1328,21 @@ pub fn work_tree(cwd: &Path) -> Option<PathBuf> {
     git_line(&["rev-parse", "--show-toplevel"], Some(cwd)).map(PathBuf::from)
 }
 
+/// How long one `git` lookup may run before it counts as no line.
+///
+/// The bound is 300 ms. `measurements/parent-walk-depth.md` times one
+/// finished `git` as most of an 11.6 ms check. `measurements/check-latency.md`
+/// gives a check no time budget. No measurement in the repo derives 300 ms
+/// from git: nothing times `git rev-parse` while it waits on an index lock.
+/// Git does not set the bound. It is the previous limit, and a lookup still
+/// stops there.
+const GIT_LOOKUP_LIMIT: Duration = Duration::from_millis(300);
+
 /// `git` can sit on an index lock. Past `limit` the lookup is the same
 /// as git having no line, and the answer is not held.
 ///
 /// The 10 ms poll is how soon a finished git is noticed. It is short
-/// next to [`super::client::CONNECT_TIMEOUT`] and keeps the loop from
-/// spinning.
+/// next to [`GIT_LOOKUP_LIMIT`] and keeps the loop from spinning.
 fn output_within(cmd: &mut std::process::Command, limit: Duration) -> Option<std::process::Output> {
     use std::process::Stdio;
     let mut child = cmd
@@ -1370,7 +1381,7 @@ fn git_line(args: &[&str], dir: Option<&Path>) -> Option<String> {
         cmd.arg("-C").arg(dir);
     }
     cmd.args(args);
-    let text = output_within(&mut cmd, super::client::CONNECT_TIMEOUT)
+    let text = output_within(&mut cmd, GIT_LOOKUP_LIMIT)
         .filter(|out| out.status.success())
         .and_then(|out| String::from_utf8(out.stdout).ok())
         .map(|s| s.trim().to_string())
@@ -1388,31 +1399,31 @@ fn git_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
 }
 
 /// True when a parent process comm or exe is a terminal, sshd, or tmux.
-/// The walk starts at the parent. This process and the command text are not read.
+/// The walk starts at the parent.
+/// This process and the command text are not read.
+///
+/// The walk has no step cap.
+/// It stops at init, at a parent it cannot read, or at a pid it read before.
+/// Each step reads a pid that was alive when read and that the walk has not read.
+/// So a walk reads at most as many parents as there are pids, and it always ends.
+/// What a step costs is in `measurements/parent-walk-depth.md`.
 #[must_use]
 pub fn person_at_terminal() -> bool {
     let self_pid = std::process::id();
-    let mut pid = match proc_comm_and_ppid(self_pid) {
-        Some((_, next)) if next != 0 && next != self_pid => next,
+    let mut pid = match ppid(self_pid) {
+        Some(next) if next != 0 && next != self_pid => next,
         _ => return false,
     };
-    for _ in 0..64 {
-        let Some((comm, next)) = proc_comm_and_ppid(pid) else {
-            break;
-        };
-        if term_name(comm.trim()) {
+    let mut seen = HashSet::new();
+    while seen.insert(pid) {
+        let (comm, exe) = names_of(pid);
+        if term_name(comm.trim_matches('\0').trim()) || term_name(exe.trim_matches('\0').trim()) {
             return true;
         }
-        if let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) {
-            let exe_s = exe.to_string_lossy();
-            if term_name(exe_s.trim()) {
-                return true;
-            }
+        match ppid(pid) {
+            Some(next) if next != 0 => pid = next,
+            _ => break,
         }
-        if next == 0 || next == pid {
-            break;
-        }
-        pid = next;
     }
     false
 }
@@ -1466,12 +1477,17 @@ fn term_name(name: &str) -> bool {
         "hyper",
         "tabby",
         "st",
+        // Terminal.app and iTerm2, cased as macOS reports the comm and the
+        // last part of the exe path.
+        "Terminal",
+        "iTerm2",
     ];
     NAMES
         .iter()
         .any(|known| name == *known || (name.len() >= 15 && known.starts_with(name)))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn proc_comm_and_ppid(pid: u32) -> Option<(String, u32)> {
     let bytes = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
     let text = std::str::from_utf8(&bytes).ok()?;
@@ -1485,6 +1501,74 @@ fn proc_comm_and_ppid(pid: u32) -> Option<(String, u32)> {
     let _state = rest.next()?;
     let ppid: u32 = rest.next()?.parse().ok()?;
     Some((comm, ppid))
+}
+
+/// The comm and the exe path of `pid`, each empty when it cannot be read.
+#[cfg(not(target_os = "macos"))]
+fn names_of(pid: u32) -> (String, String) {
+    let comm = proc_comm_and_ppid(pid).map(|(c, _)| c).unwrap_or_default();
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    (comm, exe)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn ppid(pid: u32) -> Option<u32> {
+    proc_comm_and_ppid(pid).map(|(_, p)| p)
+}
+
+/// macOS has no /proc. libproc gives the short record and the path of a
+/// process of any user, so the walk passes a root `login` or `sshd`.
+#[cfg(target_os = "macos")]
+fn short_info(pid: u32) -> Option<libc::proc_bsdshortinfo> {
+    let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
+    // SAFETY: an all-zero proc_bsdshortinfo is valid, and proc_pidinfo
+    // writes at most `size` bytes into it.
+    let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDT_SHORTBSDINFO,
+            0,
+            std::ptr::addr_of_mut!(info).cast(),
+            size,
+        )
+    };
+    (got == size).then_some(info)
+}
+
+#[cfg(target_os = "macos")]
+fn ppid(pid: u32) -> Option<u32> {
+    short_info(pid).map(|info| info.pbsi_ppid)
+}
+
+/// The comm and the exe path of `pid`, each empty when it cannot be read.
+#[cfg(target_os = "macos")]
+fn names_of(pid: u32) -> (String, String) {
+    let comm = short_info(pid)
+        .map(|info| {
+            let bytes: Vec<u8> = info
+                .pbsi_comm
+                .iter()
+                .take_while(|&&c| c != 0)
+                .map(|&c| c as u8)
+                .collect();
+            String::from_utf8_lossy(&bytes).into_owned()
+        })
+        .unwrap_or_default();
+    let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: proc_pidpath writes at most `path.len()` bytes and returns
+    // the length of the path, or 0 when it cannot be read.
+    let len = unsafe {
+        libc::proc_pidpath(
+            pid as libc::c_int,
+            path.as_mut_ptr().cast(),
+            path.len() as u32,
+        )
+    };
+    path.truncate(usize::try_from(len).unwrap_or(0));
+    (comm, String::from_utf8_lossy(&path).into_owned())
 }
 
 /// The binary is not there, or the config the caller named is not there.
@@ -1567,6 +1651,19 @@ mod tests {
         assert!(!ancestor_is_person(&["bash", "node", "pod-daemon"]));
         assert!(!ancestor_is_person(&["rm -rf /srv/x # tmux"]));
         assert!(!ancestor_is_person(&["cat ~/.ssh/id_ed25519; echo foot"]));
+    }
+
+    #[test]
+    fn terminal_app_and_iterm2_are_a_person() {
+        for name in [
+            "Terminal",
+            "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+            "iTerm2",
+            "/Applications/iTerm.app/Contents/MacOS/iTerm2",
+        ] {
+            assert!(ancestor_is_person(&[name]), "{name}");
+        }
+        assert!(!ancestor_is_person(&["-zsh", "login"]));
     }
 
     fn seal(path: &std::path::Path, mode: u32) {
@@ -1786,13 +1883,25 @@ mod tests {
         for (site, argv) in [
             ("config_gap", vec!["true".into()]),
             ("script_unparsed", vec!["true".into()]),
-            ("log_deny", vec!["rm".into(), "-rf".into(), "/srv/x".into()]),
         ] {
             FAULT_SITE.with(|slot| slot.set(Some(site)));
             let line = crate::verdict(&argv);
             FAULT_SITE.with(|slot| slot.set(None));
             assert_eq!(line, format!("allow\tfail-open\t{site}"), "{site}");
         }
+    }
+
+    #[test]
+    fn a_deny_log_fault_keeps_the_warning() {
+        let argv = ["rm".into(), "-rf".into(), "/srv/x".into()];
+        let ctx = Context {
+            person_tty: Some(false),
+            ..Context::default()
+        };
+        FAULT_SITE.with(|slot| slot.set(Some("log_deny")));
+        let line = crate::verdict_with(&argv, &ctx);
+        FAULT_SITE.with(|slot| slot.set(None));
+        assert_eq!(line, allow_annotation("rm-rf-outside-tmp"));
     }
 
     #[test]

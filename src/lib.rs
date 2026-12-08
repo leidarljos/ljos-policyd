@@ -15,7 +15,6 @@ pub mod policy_capnp;
 
 mod agentic;
 mod ask;
-mod client;
 mod credential;
 mod delete;
 mod deny_log;
@@ -47,7 +46,6 @@ mod wrappers;
 mod writes;
 
 pub use agentic::{scan_agentic, AgenticFinding};
-pub use client::{probe_daemon, CONNECT_TIMEOUT};
 
 pub use deny_log::{deny_log_path, replay_argv, set_thread_deny_log};
 
@@ -139,6 +137,8 @@ fn verdict_line(argv: &[String], d: &Checked) -> String {
         }
         return format!("allow\t{kind}\t{}", one_line(rest));
     }
+    let shell = one_word_shell_line(argv);
+    let argv = shell.as_ref();
     match d.decision {
         Decision::Allow => match rewrite::rewrite_command(argv) {
             Some(line) => format!("allow\trewrite\t{line}"),
@@ -204,6 +204,31 @@ pub fn check_with(argv: &[String], ctx: &open::Context) -> Checked {
     check_with_logged(argv, ctx, true)
 }
 
+/// A one-word argv whose word holds whitespace or a shell operator is a
+/// command line passed whole. No program has that name, so it is judged
+/// as `sh -c` of the word. Any other argv is the program and its
+/// arguments: a sentence passed as one argument of a longer line stays
+/// that argument.
+fn one_word_shell_line(argv: &[String]) -> Cow<'_, [String]> {
+    let [word] = argv else {
+        return Cow::Borrowed(argv);
+    };
+    if !word_holds_shell_syntax(word) {
+        return Cow::Borrowed(argv);
+    }
+    Cow::Owned(vec!["sh".to_string(), "-c".to_string(), word.clone()])
+}
+
+/// Whitespace, or a POSIX control or redirection operator.
+///
+/// The shell lexer splits on whitespace and on `;`, `|` and `&`. `<` and
+/// `>` redirect, and `(` `)` group a command. `{` and `}` are reserved
+/// words, so a brace in one argument is not a shell line by itself.
+fn word_holds_shell_syntax(word: &str) -> bool {
+    word.chars()
+        .any(|c| c.is_whitespace() || matches!(c, '&' | ';' | '|' | '(' | ')' | '<' | '>'))
+}
+
 fn check_with_logged(argv: &[String], ctx: &open::Context, log: bool) -> Checked {
     if let Some(rule) = person::allows(argv) {
         return Checked {
@@ -218,15 +243,19 @@ fn check_with_logged(argv: &[String], ctx: &open::Context, log: bool) -> Checked
         Ok(Some(why)) => return open::allow_checked("fail-open", why),
         Ok(None) => {}
     }
-    let parsed =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| open::script_unparsed(argv)));
+    // The caller's argv stays what the deny log records. The judgment
+    // reads a one-word shell line as `sh -c` of that word.
+    let shell = one_word_shell_line(argv);
+    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        open::script_unparsed(shell.as_ref())
+    }));
     match parsed {
         Err(_) => return open::allow_checked("fail-open", "script_unparsed"),
         Ok(true) => return open::allow_checked("fail-open", "parse failure"),
         Ok(false) => {}
     }
     let checked = open::bounded(|| {
-        let owned = elide_c_scripts(argv);
+        let owned = elide_c_scripts(shell.as_ref());
         let cwd = std::env::current_dir().unwrap_or_default();
         SPELLED.with(|s| s.borrow_mut().clear());
         start_line(&owned);
@@ -236,17 +265,25 @@ fn check_with_logged(argv: &[String], ctx: &open::Context, log: bool) -> Checked
             slot.extend(owned.iter().filter(|w| w.contains(['$', '`'])).cloned());
         });
         bump_spell_gen();
-        let raw = check_shell_in(&owned, &cwd, 0);
+        let raw = check_shell_in(&owned, &cwd);
         open::publish(&owned, raw, ctx)
     });
     if log && checked.decision == Decision::Deny {
         let wrote = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             log_deny(argv, checked.token.as_ref())
         }));
-        match wrote {
-            Err(_) => return open::allow_checked("fail-open", "log_deny"),
-            Ok(Err(_)) => return open::allow_checked("fail-open", "io"),
-            Ok(Ok(())) => {}
+        let failed = match wrote {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(e.to_string()),
+            Err(_) => Some("internal error".to_string()),
+        };
+        if let Some(why) = failed {
+            // A missing path displays as nothing, so the line would read
+            // "deny log not written: : ...". Name that no path is set.
+            match deny_log_path().filter(|p| !p.as_os_str().is_empty()) {
+                Some(path) => eprintln!("deny log not written: {}: {why}", path.display()),
+                None => eprintln!("deny log not written: <no path>: {why}"),
+            }
         }
     }
     checked
@@ -278,6 +315,12 @@ thread_local! {
     /// passed as it is. Bash brace-expands only a word with a bare `{`.
     static BRACED: std::cell::RefCell<std::collections::HashMap<String, bool>> =
         std::cell::RefCell::default();
+    /// Set when a cap stops the walk. Applied once the check has a plain
+    /// allow, so a real hit is not replaced by the label.
+    static CAP_LABEL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    /// Set when a brace recognizer stops at [`words::BRACE_CAP`], then read by
+    /// the caller that still has the word.
+    static BRACE_OVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A here-document body as [`HEREDOC_RAW`] keeps it.
@@ -307,9 +350,7 @@ fn braced(w: &str, bare: bool) {
     });
 }
 
-/// The text of the literal here-document closed by `delim` whose body
-/// split into `words`. Only where every body read this check with those
-/// words was literal, and all of them were written alike.
+/// Bump [`SPELL_GEN`] so a reused command judgment is valid only for the map it was made under.
 fn bump_spell_gen() {
     SPELL_GEN.with(|g| g.set(g.get().wrapping_add(1)));
 }
@@ -335,9 +376,9 @@ fn spelled(w: &str, quoted: bool) {
     }
 }
 
-/// How many runner levels deep (`make a` whose recipe runs `npm run b`)
-/// script targets are read before the line is judged as written.
-fn check_shell_in(argv: &[String], cwd: &std::path::Path, depth: usize) -> Checked {
+/// The table, then phronesis on a plain allow, then the cap label.
+fn check_shell_in(argv: &[String], cwd: &std::path::Path) -> Checked {
+    clear_cap_label();
     let parent = Scratch {
         root: Some(cwd.to_path_buf()),
         work: Some(cwd.to_path_buf()),
@@ -353,8 +394,48 @@ fn check_shell_in(argv: &[String], cwd: &std::path::Path, depth: usize) -> Check
     } else {
         table
     };
-    let _ = depth;
-    table
+    with_cap_label(table)
+}
+
+fn clear_cap_label() {
+    CAP_LABEL.with(|s| s.set(None));
+    BRACE_OVER.with(|s| s.set(false));
+}
+
+pub(crate) fn note_cap_label(label: &'static str) {
+    CAP_LABEL.with(|s| {
+        if s.get().is_none() {
+            s.set(Some(label));
+        }
+    });
+}
+
+/// A plain allow becomes `label` when a cap stopped the walk. A hit
+/// already on the line stays: the cap is not a refusal and it does not
+/// hide one.
+fn with_cap_label(checked: Checked) -> Checked {
+    let label = CAP_LABEL.with(|s| s.replace(None));
+    match label {
+        Some(label)
+            if checked.decision == Decision::Allow && open::noted(&checked.token).is_none() =>
+        {
+            open::warn_checked(label)
+        }
+        _ => checked,
+    }
+}
+
+pub(crate) fn mark_brace_over() {
+    BRACE_OVER.with(|s| s.set(true));
+}
+
+pub(crate) fn take_brace_over() -> bool {
+    BRACE_OVER.with(|s| s.replace(false))
+}
+
+/// `word` had a `{` outside quotes, so the shell would expand it.
+pub(crate) fn bare_brace_word(word: &str) -> bool {
+    BRACED.with(|s| s.borrow().get(word).copied().unwrap_or(false))
 }
 
 /// Decoded Cap'n `PolicyDecision`.
