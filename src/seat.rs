@@ -100,6 +100,11 @@ struct PackSwapLock {
 impl PackSwapLock {
     fn acquire(root: &std::path::Path) -> Option<Self> {
         use std::os::fd::AsRawFd;
+        use std::time::{Duration, Instant};
+
+        const BACKOFF_MS: [u64; 5] = [1, 2, 4, 8, 20];
+        const LOCK_TIMEOUT: Duration = Duration::from_secs(15);
+
         std::fs::create_dir_all(root).ok()?;
         let file = std::fs::OpenOptions::new()
             .read(true)
@@ -108,13 +113,33 @@ impl PackSwapLock {
             .truncate(false)
             .open(root.join(".pack-swap.lock"))
             .ok()?;
-        // SAFETY: `file` is open. flock uses that descriptor and does not
-        // touch the rest of the process.
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-        if rc != 0 {
-            return None;
+        let started = Instant::now();
+        let mut step = 0usize;
+        loop {
+            // SAFETY: `file` is open. flock uses that descriptor and does not
+            // touch the rest of the process.
+            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc == 0 {
+                return Some(Self { file });
+            }
+            let kind = std::io::Error::last_os_error().kind();
+            if !matches!(
+                kind,
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+            ) {
+                return None;
+            }
+            let elapsed = started.elapsed();
+            if elapsed >= LOCK_TIMEOUT {
+                return None;
+            }
+            let delay = Duration::from_millis(BACKOFF_MS[step]);
+            let remaining = LOCK_TIMEOUT.saturating_sub(elapsed);
+            std::thread::sleep(delay.min(remaining));
+            if step + 1 < BACKOFF_MS.len() {
+                step += 1;
+            }
         }
-        Some(Self { file })
     }
 }
 
@@ -138,10 +163,28 @@ fn unique_pack_tmp(root: &std::path::Path, name: &str) -> std::path::PathBuf {
     root.join(format!(".{name}.{}.{n}", std::process::id()))
 }
 
+#[cfg(has_phronesis)]
+fn write_file_synced(path: &std::path::Path, body: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(body)?;
+    file.sync_all()
+}
+
+#[cfg(has_phronesis)]
+fn sync_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    let dir_file = std::fs::File::open(dir)?;
+    match dir_file.sync_all() {
+        Ok(()) => Ok(()),
+        Err(e) if e.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// Unpack the embedded pack to `root/pack-<hash>/share/phronesis/policy`
 /// and return that prefix. A pack of the same content hash already there
-/// is kept. Otherwise the bytes are written to a private directory and
-/// renamed into place while an flock is held. The live directory is never
+/// is kept. Otherwise the bytes are written to a private directory, synced,
+/// and renamed into place while an flock is held. The live directory is never
 /// removed: another check may be reading it.
 #[cfg(has_phronesis)]
 fn unpack_pack(root: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -162,17 +205,33 @@ fn unpack_pack(root: &std::path::Path) -> Option<std::path::PathBuf> {
     }
     let tmp = unique_pack_tmp(root, &name);
     let tmp_policy = tmp.join(rel);
-    if std::fs::create_dir_all(tmp_policy.join("lib")).is_err() {
+    let tmp_lib = tmp_policy.join("lib");
+    if std::fs::create_dir_all(&tmp_lib).is_err() {
         let _ = std::fs::remove_dir_all(&tmp);
         return None;
     }
     for (file, body) in embedded::PACK {
-        if std::fs::write(tmp_policy.join(file), body).is_err() {
+        let dest = tmp_policy.join(file);
+        if write_file_synced(&dest, body).is_err() {
             let _ = std::fs::remove_dir_all(&tmp);
             return None;
         }
     }
-    if std::fs::write(tmp.join(".ready"), b"1").is_err() {
+    let tmp_phronesis = tmp.join("share/phronesis");
+    let tmp_share = tmp.join("share");
+    for dir in [
+        tmp_lib.as_path(),
+        tmp_policy.as_path(),
+        tmp_phronesis.as_path(),
+        tmp_share.as_path(),
+        tmp.as_path(),
+    ] {
+        if sync_dir(dir).is_err() {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return None;
+        }
+    }
+    if write_file_synced(&tmp.join(".ready"), b"1").is_err() || sync_dir(&tmp).is_err() {
         let _ = std::fs::remove_dir_all(&tmp);
         return None;
     }
@@ -185,7 +244,9 @@ fn unpack_pack(root: &std::path::Path) -> Option<std::path::PathBuf> {
     }
     // Rename onto an absent path is atomic. An existing directory is left
     // where it is, even when this rename fails.
-    if std::fs::rename(&tmp, &prefix).is_err() {
+    if std::fs::rename(&tmp, &prefix).is_ok() {
+        let _ = sync_dir(root);
+    } else {
         let _ = std::fs::remove_dir_all(&tmp);
     }
     (ready.is_file() || pack_matches(&policy)).then_some(prefix)
@@ -606,6 +667,9 @@ type Job = (
 /// only when that directory says so.
 #[cfg(has_phronesis)]
 pub(crate) fn check_shell_phronesis(argv: &[String], cwd: &std::path::Path) -> Checked {
+    use std::sync::mpsc::RecvTimeoutError;
+    const WORKER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
     if INLINE_PHRONESIS.load(std::sync::atomic::Ordering::Relaxed) {
         return run_phronesis_here(argv, cwd);
     }
@@ -632,15 +696,14 @@ pub(crate) fn check_shell_phronesis(argv: &[String], cwd: &std::path::Path) -> C
     if tx.send((argv.to_vec(), cwd.to_path_buf(), reply)).is_err() {
         return refused("phronesis: worker thread gone");
     }
-    // One thread answers every pack check in this process, and the
-    // caller waits for that answer. The connect timeout is only for a
-    // daemon that never accepts. Cutting this thread off at that timeout
-    // printed `allow	fail-open	timeout` for a line the pack allows,
-    // including `sh -c 'rm -rf target'` while the first pack load was
-    // still queued.
-    answer
-        .recv()
-        .unwrap_or_else(|_| refused("phronesis: no decision"))
+    // One thread answers every pack check in this process. Keep a generous
+    // 10 s bound so the first pack load and queued checks never falsely time
+    // out, while a permanently wedged Janet call still unblocks cleanly.
+    match answer.recv_timeout(WORKER_TIMEOUT) {
+        Ok(checked) => checked,
+        Err(RecvTimeoutError::Timeout) => refused("phronesis: worker timeout"),
+        Err(RecvTimeoutError::Disconnected) => refused("phronesis: no decision"),
+    }
 }
 
 /// What phronesis v0.2.5's recursive-delete rule allows on its own: a path

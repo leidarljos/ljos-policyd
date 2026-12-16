@@ -219,7 +219,66 @@ fn logged_command(argv: &[String]) -> String {
     out
 }
 
+#[cfg(unix)]
+struct DenyLogLock {
+    file: std::fs::File,
+}
+
+#[cfg(unix)]
+impl DenyLogLock {
+    fn acquire(file: std::fs::File) -> std::io::Result<Self> {
+        use std::os::fd::AsRawFd;
+        use std::time::{Duration, Instant};
+
+        const BACKOFF_MS: [u64; 5] = [1, 2, 5, 10, 20];
+        const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
+
+        let started = Instant::now();
+        let mut step = 0usize;
+        loop {
+            // SAFETY: `file` is open. flock acts only on its descriptor.
+            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc == 0 {
+                return Ok(Self { file });
+            }
+            let err = std::io::Error::last_os_error();
+            if !matches!(
+                err.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+            ) {
+                return Err(err);
+            }
+            let elapsed = started.elapsed();
+            if elapsed >= LOCK_TIMEOUT {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "timed out waiting for deny log lock",
+                ));
+            }
+            let delay = Duration::from_millis(BACKOFF_MS[step]);
+            let remaining = LOCK_TIMEOUT.saturating_sub(elapsed);
+            std::thread::sleep(delay.min(remaining));
+            if step + 1 < BACKOFF_MS.len() {
+                step += 1;
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for DenyLogLock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: `self.file` is still open during `drop`.
+        unsafe {
+            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
 pub(crate) fn log_deny(argv: &[String], token: &str) -> std::io::Result<()> {
+    use std::io::Write;
+
     open::fault("log_deny");
     // A missing path and an empty one are not places a deny can be
     // appended. Returning success hid that, and opening "" printed a
@@ -241,13 +300,24 @@ pub(crate) fn log_deny(argv: &[String], token: &str) -> std::io::Result<()> {
         flatten_logged(token),
         logged_command(argv)
     );
-    let mut file = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)?;
-    use std::io::Write;
-    file.write_all(line.as_bytes())?;
-    file.flush()?;
+    #[cfg(unix)]
+    {
+        let mut locked = DenyLogLock::acquire(file)?;
+        locked.file.write_all(line.as_bytes())?;
+        locked.file.flush()?;
+        locked.file.sync_data()?;
+    }
+    #[cfg(not(unix))]
+    {
+        let mut file = file;
+        file.write_all(line.as_bytes())?;
+        file.flush()?;
+        file.sync_data()?;
+    }
     Ok(())
 }
 
