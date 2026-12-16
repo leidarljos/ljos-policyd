@@ -1341,27 +1341,69 @@ const GIT_LOOKUP_LIMIT: Duration = Duration::from_millis(300);
 /// `git` can sit on an index lock. Past `limit` the lookup is the same
 /// as git having no line, and the answer is not held.
 ///
-/// The 10 ms poll is how soon a finished git is noticed. It is short
-/// next to [`GIT_LOOKUP_LIMIT`] and keeps the loop from spinning.
+/// Polls with exponential backoff (`200 us` up to `10 ms`) while draining
+/// stdout on a reader thread so large output cannot fill the pipe buffer
+/// and deadlock `try_wait`.
 fn output_within(cmd: &mut std::process::Command, limit: Duration) -> Option<std::process::Output> {
+    use std::io::Read;
     use std::process::Stdio;
+    const BACKOFF_US: [u64; 6] = [200, 500, 1_000, 2_000, 5_000, 10_000];
+
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    let Some(mut stdout_pipe) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let reader = std::thread::Builder::new()
+        .name("git-stdout".into())
+        .spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout_pipe.read_to_end(&mut buf);
+            buf
+        });
+    let Ok(reader) = reader else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
     let started = Instant::now();
+    let mut step = 0usize;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => return child.wait_with_output().ok(),
-            Ok(None) if started.elapsed() >= limit => {
+            Ok(Some(status)) => {
+                let stdout = reader.join().ok()?;
+                return Some(std::process::Output {
+                    status,
+                    stdout,
+                    stderr: Vec::new(),
+                });
+            }
+            Ok(None) => {
+                let elapsed = started.elapsed();
+                if elapsed >= limit {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    // Detach reader; reaping the child closes the pipe write end.
+                    return None;
+                }
+                let delay = Duration::from_micros(BACKOFF_US[step]);
+                let remaining = limit.saturating_sub(elapsed);
+                std::thread::sleep(delay.min(remaining));
+                if step + 1 < BACKOFF_US.len() {
+                    step += 1;
+                }
+            }
+            Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return None;
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-            Err(_) => return None,
         }
     }
 }
@@ -1398,29 +1440,32 @@ fn git_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Generous upper bound on parent-process walk depth alongside the `seen`
+/// cycle guard. Stays well above `tests/parent_walk.rs`'s `DEEP = 134`.
+const MAX_PROC_WALK_DEPTH: usize = 512;
+
 /// True when a parent process comm or exe is a terminal, sshd, or tmux.
 /// The walk starts at the parent.
 /// This process and the command text are not read.
 ///
-/// The walk has no step cap.
-/// It stops at init, at a parent it cannot read, or at a pid it read before.
-/// Each step reads a pid that was alive when read and that the walk has not read.
-/// So a walk reads at most as many parents as there are pids, and it always ends.
+/// The walk stops at init, at a parent it cannot read, at a pid it read
+/// before, or at [`MAX_PROC_WALK_DEPTH`].
 /// What a step costs is in `measurements/parent-walk-depth.md`.
 #[must_use]
 pub fn person_at_terminal() -> bool {
     let self_pid = std::process::id();
-    let mut pid = match ppid(self_pid) {
+    let mut walker = ProcWalker::new();
+    let mut pid = match walker.ppid(self_pid) {
         Some(next) if next != 0 && next != self_pid => next,
         _ => return false,
     };
     let mut seen = HashSet::new();
-    while seen.insert(pid) {
-        let (comm, exe) = names_of(pid);
-        if term_name(comm.trim_matches('\0').trim()) || term_name(exe.trim_matches('\0').trim()) {
+    while seen.len() < MAX_PROC_WALK_DEPTH && seen.insert(pid) {
+        let (is_term, next_ppid) = walker.inspect(pid);
+        if is_term {
             return true;
         }
-        match ppid(pid) {
+        match next_ppid {
             Some(next) if next != 0 => pid = next,
             _ => break,
         }
@@ -1488,34 +1533,72 @@ fn term_name(name: &str) -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn proc_comm_and_ppid(pid: u32) -> Option<(String, u32)> {
-    let bytes = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
-    let text = std::str::from_utf8(&bytes).ok()?;
+struct ProcWalker {
+    path_buf: String,
+    stat_buf: Vec<u8>,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl ProcWalker {
+    fn new() -> Self {
+        Self {
+            path_buf: String::with_capacity(32),
+            stat_buf: Vec::with_capacity(512),
+        }
+    }
+
+    fn read_stat(&mut self, pid: u32) -> Option<(&str, u32)> {
+        use std::fmt::Write as _;
+        use std::io::Read;
+
+        self.path_buf.clear();
+        let _ = write!(self.path_buf, "/proc/{pid}/stat");
+        self.stat_buf.clear();
+        let mut file = std::fs::File::open(&self.path_buf).ok()?;
+        file.read_to_end(&mut self.stat_buf).ok()?;
+        parse_proc_stat(&self.stat_buf)
+    }
+
+    fn ppid(&mut self, pid: u32) -> Option<u32> {
+        self.read_stat(pid).map(|(_, p)| p)
+    }
+
+    fn inspect(&mut self, pid: u32) -> (bool, Option<u32>) {
+        use std::fmt::Write as _;
+
+        let next_ppid = if let Some((comm, parent)) = self.read_stat(pid) {
+            if term_name(comm.trim_matches('\0').trim()) {
+                return (true, Some(parent));
+            }
+            Some(parent)
+        } else {
+            None
+        };
+        self.path_buf.clear();
+        let _ = write!(self.path_buf, "/proc/{pid}/exe");
+        if let Ok(exe_path) = std::fs::read_link(&self.path_buf) {
+            let exe = exe_path.to_string_lossy();
+            if term_name(exe.trim_matches('\0').trim()) {
+                return (true, next_ppid);
+            }
+        }
+        (false, next_ppid)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn parse_proc_stat(bytes: &[u8]) -> Option<(&str, u32)> {
+    let text = std::str::from_utf8(bytes).ok()?;
     let open = text.find('(')?;
     let close = text.rfind(')')?;
     if close <= open {
         return None;
     }
-    let comm = text[open + 1..close].to_string();
+    let comm = &text[open + 1..close];
     let mut rest = text[close + 1..].split_whitespace();
     let _state = rest.next()?;
     let ppid: u32 = rest.next()?.parse().ok()?;
     Some((comm, ppid))
-}
-
-/// The comm and the exe path of `pid`, each empty when it cannot be read.
-#[cfg(not(target_os = "macos"))]
-fn names_of(pid: u32) -> (String, String) {
-    let comm = proc_comm_and_ppid(pid).map(|(c, _)| c).unwrap_or_default();
-    let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    (comm, exe)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn ppid(pid: u32) -> Option<u32> {
-    proc_comm_and_ppid(pid).map(|(_, p)| p)
 }
 
 /// macOS has no /proc. libproc gives the short record and the path of a
@@ -1539,36 +1622,53 @@ fn short_info(pid: u32) -> Option<libc::proc_bsdshortinfo> {
 }
 
 #[cfg(target_os = "macos")]
-fn ppid(pid: u32) -> Option<u32> {
-    short_info(pid).map(|info| info.pbsi_ppid)
+struct ProcWalker {
+    path: Vec<u8>,
 }
 
-/// The comm and the exe path of `pid`, each empty when it cannot be read.
 #[cfg(target_os = "macos")]
-fn names_of(pid: u32) -> (String, String) {
-    let comm = short_info(pid)
-        .map(|info| {
-            let bytes: Vec<u8> = info
-                .pbsi_comm
-                .iter()
-                .take_while(|&&c| c != 0)
-                .map(|&c| c as u8)
-                .collect();
-            String::from_utf8_lossy(&bytes).into_owned()
-        })
-        .unwrap_or_default();
-    let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: proc_pidpath writes at most `path.len()` bytes and returns
-    // the length of the path, or 0 when it cannot be read.
-    let len = unsafe {
-        libc::proc_pidpath(
-            pid as libc::c_int,
-            path.as_mut_ptr().cast(),
-            path.len() as u32,
-        )
-    };
-    path.truncate(usize::try_from(len).unwrap_or(0));
-    (comm, String::from_utf8_lossy(&path).into_owned())
+impl ProcWalker {
+    fn new() -> Self {
+        Self {
+            path: vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize],
+        }
+    }
+
+    fn ppid(&mut self, pid: u32) -> Option<u32> {
+        short_info(pid).map(|info| info.pbsi_ppid)
+    }
+
+    fn inspect(&mut self, pid: u32) -> (bool, Option<u32>) {
+        let info = short_info(pid);
+        if let Some(info) = info.as_ref() {
+            let mut comm_buf = [0u8; 32];
+            let mut len = 0usize;
+            for &c in &info.pbsi_comm {
+                if c == 0 || len >= comm_buf.len() {
+                    break;
+                }
+                comm_buf[len] = c as u8;
+                len += 1;
+            }
+            let comm = String::from_utf8_lossy(&comm_buf[..len]);
+            if term_name(comm.trim_matches('\0').trim()) {
+                return (true, Some(info.pbsi_ppid));
+            }
+        }
+        // SAFETY: proc_pidpath writes at most `self.path.len()` bytes and returns
+        // the length of the path, or 0 when it cannot be read.
+        let got = unsafe {
+            libc::proc_pidpath(
+                pid as libc::c_int,
+                self.path.as_mut_ptr().cast(),
+                self.path.len() as u32,
+            )
+        };
+        let n = usize::try_from(got).unwrap_or(0).min(self.path.len());
+        let exe = String::from_utf8_lossy(&self.path[..n]);
+        let is_term = term_name(exe.trim_matches('\0').trim());
+        (is_term, info.map(|i| i.pbsi_ppid))
+    }
 }
 
 /// The binary is not there, or the config the caller named is not there.

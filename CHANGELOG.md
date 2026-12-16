@@ -2,6 +2,16 @@
 
 <!-- towncrier release notes start -->
 
+## 0.8.1 (2026-12-16)
+
+### Fixes
+
+- Replace fixed 10 ms `git_line` polling with sub-millisecond exponential backoff and concurrent pipe draining.
+- Cache parsed `person::allows` rules keyed by `(mtime, len, ino)` and bound `/proc` parent walks at 512 frames.
+- Enforce explicit Cap'n Proto `ReaderOptions` traversal and nesting limits on request and decision decoding.
+- Add bounded worker `recv_timeout`, bounded `PackSwapLock` backoff, fsync before `.ready`, and advisory `LOCK_EX` + `sync_data` on `deny_log` appends.
+
+
 ## 0.8.0 (2026-12-08)
 
 ### Features

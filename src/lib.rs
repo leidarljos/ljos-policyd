@@ -549,11 +549,18 @@ pub fn encode_fail_open(reason: &str) -> capnp::Result<Vec<u8>> {
     write_policy_decision(Decision::Allow, PolicyReason::Unspecified, &text)
 }
 
+fn capnp_reader_options() -> capnp::message::ReaderOptions {
+    let mut opts = capnp::message::ReaderOptions::new();
+    opts.traversal_limit_in_words(Some(8 * 1024 * 1024));
+    opts.nesting_limit(64);
+    opts
+}
+
 /// Decode a Cap'n `PolicyDecision` written by [`encode_decision`],
 /// [`encode_verdict`], or [`encode_fail_open`].
 pub fn decode_decision(bytes: &[u8]) -> capnp::Result<DecodedDecision> {
     let mut cursor = std::io::Cursor::new(bytes);
-    let msg = capnp::serialize::read_message(&mut cursor, capnp::message::ReaderOptions::new())?;
+    let msg = capnp::serialize::read_message(&mut cursor, capnp_reader_options())?;
     let root = msg.get_root::<policy_capnp::policy_decision::Reader<'_>>()?;
     let decision = root.get_decision().unwrap_or(Decision::Allow);
     let code = root.get_code().unwrap_or(PolicyReason::Unspecified);
@@ -589,7 +596,7 @@ pub fn encode_shell_check_request(argv: &[String], cwd: &str) -> capnp::Result<V
 /// Decode a Cap'n `ShellCheck` request into `(argv, cwd)`.
 pub fn decode_shell_check_request(bytes: &[u8]) -> capnp::Result<(Vec<String>, String)> {
     let mut cursor = std::io::Cursor::new(bytes);
-    let msg = capnp::serialize::read_message(&mut cursor, capnp::message::ReaderOptions::new())?;
+    let msg = capnp::serialize::read_message(&mut cursor, capnp_reader_options())?;
     let root = msg.get_root::<policy_capnp::shell_check::Reader<'_>>()?;
     let cwd = root.get_cwd()?.to_str()?.to_string();
     let list = root.get_argv()?;
