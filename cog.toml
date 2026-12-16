@@ -1,0 +1,24 @@
+from_latest_tag = true
+ignore_merge_commits = true
+ignore_fixup_commits = true
+# Towncrier owns CHANGELOG.md.
+disable_changelog = true
+disable_bump_commit = false
+tag_prefix = "v"
+branch_whitelist = ["main"]
+
+[commit_types]
+feat = { changelog_title = "Added" }
+fix = { changelog_title = "Fixed" }
+docs = { changelog_title = "Documentation" }
+chore = { changelog_title = "Maintenance" }
+refactor = { changelog_title = "Changed" }
+test = { changelog_title = "Tests" }
+style = { changelog_title = "Style" }
+perf = { changelog_title = "Performance" }
+ci = { changelog_title = "CI" }
+build = { changelog_title = "Build" }
+
+[changelog]
+path = "CHANGELOG.md"
+authors = [{ username = "HaoZeke", signature = "Rohit Goswami" }]

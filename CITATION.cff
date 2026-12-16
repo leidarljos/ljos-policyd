@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+title: ljos-policyd
+message: If you use ljos-policyd, please cite it using the metadata below.
+type: software
+authors:
+  - given-names: Rohit
+    family-names: Goswami
+    email: rgoswami@ieee.org
+    orcid: "https://orcid.org/0000-0002-2393-8056"
+license: MIT
+repository-code: "https://github.com/leidarljos/ljos-policyd"
+version: 0.8.0
+keywords:
+  - policy
+  - argv
+  - ljos
+  - phronesis
+  - command-line
+abstract: >-
+  ljos-policyd decides whether a shell command may run. It prints allow.
+  When a rule matches, the line also names the rule and one warning a
+  caller can show. The decision is a fixed rule over the command words.
+  It does not run the command. A release build judges with the linked
+  phronesis pack. A build without that library uses the host argv table
+  compiled into this crate.
