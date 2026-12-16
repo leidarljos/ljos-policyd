@@ -8,7 +8,11 @@
 //! The file is read with the small parser below: this crate is the
 //! trusted computing base and takes no JSON dependency.
 
+use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The rule that cleared a line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,27 +57,151 @@ pub fn allows(argv: &[String]) -> Option<PersonAllow> {
     allows_from(&rules_path()?, argv)
 }
 
+const MAX_ALLOWS_CACHE: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    len: u64,
+    ino: u64,
+}
+
+struct CachedAllows {
+    stamp: FileStamp,
+    rules: Arc<[PersonAllow]>,
+}
+
+fn allows_cache() -> &'static Mutex<HashMap<PathBuf, CachedAllows>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedAllows>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn file_stamp(meta: &std::fs::Metadata) -> FileStamp {
+    let (mtime_secs, mtime_nanos) = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| (d.as_secs(), d.subsec_nanos()))
+        .unwrap_or((0, 0));
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ino()
+    };
+    #[cfg(not(unix))]
+    let ino = 0;
+    FileStamp {
+        mtime_secs,
+        mtime_nanos,
+        len: meta.len(),
+        ino,
+    }
+}
+
+static ALLOWS_CACHE_NONEMPTY: AtomicBool = AtomicBool::new(false);
+
+fn evict_cached(path: &Path) {
+    if !ALLOWS_CACHE_NONEMPTY.load(Ordering::Acquire) {
+        return;
+    }
+    if let Ok(mut map) = allows_cache().lock() {
+        map.remove(path);
+        if map.is_empty() {
+            ALLOWS_CACHE_NONEMPTY.store(false, Ordering::Release);
+        }
+    }
+}
+
+fn load_rules(path: &Path) -> Option<Arc<[PersonAllow]>> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        evict_cached(path);
+        return None;
+    };
+    let stamp = file_stamp(&meta);
+    let cached = if ALLOWS_CACHE_NONEMPTY.load(Ordering::Acquire) {
+        allows_cache().lock().ok().and_then(|map| {
+            map.get(path)
+                .filter(|c| c.stamp == stamp)
+                .map(|c| Arc::clone(&c.rules))
+        })
+    } else {
+        None
+    };
+    if let Some(rules) = cached {
+        return Some(rules);
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        evict_cached(path);
+        return None;
+    };
+    let Ok(fd_meta) = file.metadata() else {
+        evict_cached(path);
+        return None;
+    };
+    let fd_stamp = file_stamp(&fd_meta);
+    let mut text = String::new();
+    if file.read_to_string(&mut text).is_err() {
+        evict_cached(path);
+        return None;
+    }
+    let Some(parsed) = person_rules(&text) else {
+        evict_cached(path);
+        return None;
+    };
+    let rules: Arc<[PersonAllow]> = parsed.into();
+    let stable = fd_meta.is_file()
+        && text.len() as u64 == fd_stamp.len
+        && file
+            .metadata()
+            .is_ok_and(|after| file_stamp(&after) == fd_stamp);
+    if !stable {
+        evict_cached(path);
+        return Some(rules);
+    }
+    if let Ok(mut map) = allows_cache().lock() {
+        if !map.contains_key(path) && map.len() >= MAX_ALLOWS_CACHE {
+            let victim = map.keys().next().cloned();
+            if let Some(victim) = victim {
+                map.remove(&victim);
+            }
+        }
+        map.insert(
+            path.to_path_buf(),
+            CachedAllows {
+                stamp: fd_stamp,
+                rules: Arc::clone(&rules),
+            },
+        );
+        ALLOWS_CACHE_NONEMPTY.store(true, Ordering::Release);
+    }
+    Some(rules)
+}
+
 /// [`allows`] against the rules in `path`. A file that is missing or does
 /// not read allows nothing.
 #[must_use]
 pub fn allows_from(path: &Path, argv: &[String]) -> Option<PersonAllow> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let rules = person_rules(&text);
+    let rules = load_rules(path)?;
     if rules.is_empty() {
         return None;
     }
     let texts = candidates(argv);
     rules
-        .into_iter()
+        .iter()
         .find(|rule| texts.iter().any(|t| rule_matches(&rule.pattern, t)))
+        .cloned()
 }
 
 /// The live allow rules with the basis `person`, in file order.
-fn person_rules(text: &str) -> Vec<PersonAllow> {
-    let Some(Json::Arr(rows)) = json::parse(text) else {
-        return Vec::new();
+/// Returns `None` when the text is not a valid JSON array so a torn write
+/// is never cached.
+fn person_rules(text: &str) -> Option<Vec<PersonAllow>> {
+    let Json::Arr(rows) = json::parse(text)? else {
+        return None;
     };
-    rows.iter()
+    let rules = rows
+        .iter()
         .filter_map(|row| {
             let field = |name: &str| row.get(name).and_then(Json::as_str);
             if row.get("deleted").and_then(Json::as_bool) == Some(true) {
@@ -91,7 +219,8 @@ fn person_rules(text: &str) -> Vec<PersonAllow> {
                 pattern,
             })
         })
-        .collect()
+        .collect();
+    Some(rules)
 }
 
 /// The texts a rule is matched against: the argv as one line, each of its
