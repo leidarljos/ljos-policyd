@@ -15,6 +15,7 @@ pub mod policy_capnp;
 
 mod agentic;
 mod ask;
+mod context_sep;
 mod credential;
 mod delete;
 mod deny_log;
@@ -55,6 +56,10 @@ pub use open::{allow_annotation, default_consent_path, fault, judge_bytes, missi
 
 pub use seat::{code_name, enable_inline_phronesis, token_for};
 
+pub use context_sep::{
+    check_context_text, load_context_config, resolve_context_config, ContextConfigLoad,
+    ContextConfigOrigin, ContextConfigPath, ContextSeparation, ContextTextVerdict,
+};
 pub use envelope::{check_mail_argv, check_mail_bytes, MailReason, MailVerdict, MAIL_MESSAGE_MAX};
 pub use unicode::{scan_unicode, SmuggleKind, UnicodeFinding};
 

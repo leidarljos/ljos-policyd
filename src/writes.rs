@@ -171,7 +171,9 @@ pub(crate) fn patch_paths(args: &[&str]) -> Vec<String> {
                 after_dashdash = true;
                 continue;
             }
-            if a == "--dry-run" {
+            // `--dry-run` (GNU) and `-C` / `--check` (BSD) apply nothing.
+            // A bare `-C` is the BSD check flag, not a GNU context value.
+            if matches!(a, "--dry-run" | "--check" | "-C") {
                 dry_run = true;
                 continue;
             }
@@ -433,7 +435,9 @@ const INLINE_WRITE_CALLS: &[&str] = &[
 
 /// Filesystem write operations in an inline Python program. Read-only
 /// `open(path)` and in-memory methods like `list.append(...)`, `dict.copy()`,
-/// or `str.replace(...)` are not filesystem writes.
+/// or `str.replace(...)` are not filesystem writes. `Path(...).replace(...)`
+/// renames a file. `Path(...).read_text().replace(...)` and
+/// `Path(...).name.replace(...)` edit a string.
 const PYTHON_WRITE_CALLS: &[&str] = &[
     ".writelines(",
     ".write_text(",
@@ -501,11 +505,671 @@ fn python_open_writes(code: &str) -> bool {
     false
 }
 
+/// `Path(...).replace(...)` renames. A `.replace(` chained off a string
+/// (`read_text()`, `name`, `str(...)`, and the string methods those return)
+/// does not. `p = Path(a); p.replace(b)` still counts: the receiver is the
+/// path, not one of those accessors.
+fn path_replace_writes(code: &str) -> bool {
+    if !code.contains("Path") || !code.contains(".replace(") {
+        return false;
+    }
+    let mut from = 0;
+    while let Some(rel) = code[from..].find(".replace(") {
+        let at = from + rel;
+        if !replace_is_on_string(&code[..at]) {
+            return true;
+        }
+        from = at + ".replace(".len();
+    }
+    false
+}
+
+fn replace_is_on_string(before: &str) -> bool {
+    let mut chars: Vec<char> = before.chars().collect();
+    // An unclosed string or f-string fails closed: this `.replace(` may write.
+    if !mask_hash_comments(&mut chars) {
+        return false;
+    }
+    replace_is_on_string_in(&chars, 0, chars.len())
+}
+
+/// Blank `#` comments outside strings and f-string format specs with spaces.
+/// A comment ends at `\n` or a bare `\r`; that terminator stays put so a
+/// backward scan cannot read a token out of a comment (`Path(p) # .name` /
+/// `(Path(p) # .name\n)` / `# x\rPath`). `false` when a string or f-string
+/// is unclosed.
+fn mask_hash_comments(chars: &mut [char]) -> bool {
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '#' {
+            i = blank_hash_comment(chars, i);
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            let Some(after) = skip_py_string(chars, i, is_fstring_prefix(chars, i), 0) else {
+                return false;
+            };
+            i = after;
+            continue;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Blank one `#` comment in place. `i` is the `#`. The `\n` or `\r` that ends
+/// it is not overwritten.
+fn blank_hash_comment(chars: &mut [char], mut i: usize) -> usize {
+    while i < chars.len() && !matches!(chars[i], '\n' | '\r') {
+        chars[i] = ' ';
+        i += 1;
+    }
+    i
+}
+
+/// `i` is a `#`. Stop on `\n` or bare `\r` without consuming that terminator.
+fn skip_hash_comment(chars: &[char], mut i: usize, end: usize) -> usize {
+    while i < end && !matches!(chars[i], '\n' | '\r') {
+        i += 1;
+    }
+    i
+}
+
+fn replace_is_on_string_in(chars: &[char], mut floor: usize, mut i: usize) -> bool {
+    // Grouping parens past this depth fail closed (treated as a write).
+    const MAX_UNWRAP: usize = 64;
+    let mut unwraps = 0usize;
+    loop {
+        i = skip_ws_rev_to(chars, floor, i);
+        if i <= floor {
+            return false;
+        }
+        if chars[i - 1] == ')' {
+            let close_at = i - 1;
+            let Some((open, nested)) = match_paren(chars, close_at) else {
+                return false;
+            };
+            if open < floor {
+                return false;
+            }
+            // A bare newline between the callee and `(` is a statement
+            // boundary (`str\n(Path(...))` is not a call). Inside `()`, `[]`,
+            // or `{}`, and across `\` + `\n` / `\r\n` / `\r`, it still is:
+            // `print(f\n(expr))`, `f \\\n(expr)`, `f\x0c(expr)`.
+            let name_end = skip_py_ws_and_cont_rev_to(chars, floor, open, nested);
+            let (name, name_at) = ident_rev_to(chars, floor, name_end);
+            // Grouping `(expr)`: only unwrap when `(` is not a call on a
+            // preceding expression (e.g. `f()(x)` or `funcs[0](x)`) and the
+            // parenthesized body is a single attribute/call chain with no
+            // top-level operators (`if`/`else`/`or`/`and`/`,`).
+            if name.is_empty() {
+                if !is_grouping_open(chars, floor, name_end)
+                    || !is_single_chain(chars, open + 1, close_at)
+                {
+                    return false;
+                }
+                unwraps += 1;
+                if unwraps > MAX_UNWRAP {
+                    return false;
+                }
+                floor = open + 1;
+                i = close_at;
+                continue;
+            }
+            let dot = before_dot_to(chars, floor, name_at, nested);
+            // `str(` is the builtin only when no dot binds it. A dot joined by
+            // a newline, a masked comment, a `\` continuation, or a form feed
+            // (`O.\nstr`, `O.\\\nstr`, `O.\x0cstr`) is `obj.str`, which is not
+            // a string producer.
+            let mut dotted = dot.is_some();
+            if name == "str" && !dotted && before_dot_to(chars, floor, name_at, true).is_some() {
+                dotted = true;
+            }
+            if is_string_call(&name, dotted) {
+                return true;
+            }
+            // Only a chained `.replace(...)` preserves string-ness across the
+            // receiver; a bare call (`Path(...)`) or any other method
+            // (`.joinpath(...)`, `.as_path(...)`) stops the walk.
+            if dotted && name == "replace" {
+                let Some(prev) = dot else {
+                    return false;
+                };
+                i = prev;
+                continue;
+            }
+            return false;
+        }
+        if matches!(chars[i - 1], '"' | '\'') && string_literal_ends_at(chars, floor, i) {
+            return true;
+        }
+        let (name, name_at) = ident_rev_to(chars, floor, i);
+        if name.is_empty()
+            || !preceded_by_dot_to(
+                chars,
+                floor,
+                name_at,
+                inside_enclosing_bracket(chars, name_at),
+            )
+        {
+            return false;
+        }
+        return is_string_property(&name);
+    }
+}
+
+fn is_string_call(name: &str, dotted: bool) -> bool {
+    if !dotted {
+        return name == "str";
+    }
+    matches!(
+        name,
+        "read_text"
+            | "read_bytes"
+            | "as_posix"
+            | "as_uri"
+            | "upper"
+            | "lower"
+            | "casefold"
+            | "strip"
+            | "lstrip"
+            | "rstrip"
+            | "title"
+            | "capitalize"
+            | "swapcase"
+            | "encode"
+            | "decode"
+            | "format"
+            | "read"
+            | "readline"
+            | "removeprefix"
+            | "removesuffix"
+            | "expandtabs"
+    )
+}
+
+fn is_string_property(name: &str) -> bool {
+    matches!(name, "name" | "stem" | "suffix")
+}
+
+/// PEP 3131 names, plus any other non-ASCII byte. A combining mark stays in
+/// the name so `e\u{0301}str` does not truncate to `str`.
+fn is_py_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || !c.is_ascii()
+}
+
+fn is_grouping_open(chars: &[char], floor: usize, name_end: usize) -> bool {
+    if name_end <= floor {
+        return true;
+    }
+    let prev = chars[name_end - 1];
+    !(is_py_ident_char(prev) || matches!(prev, ')' | ']' | '}' | '"' | '\''))
+}
+
+/// True iff `chars[start..end]` is a single attribute/call/subscript chain
+/// (no top-level operators, keywords like `if`/`else`/`or`/`and`, or commas).
+fn is_single_chain(chars: &[char], start: usize, end: usize) -> bool {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum State {
+        Start,
+        Expr,
+        AfterDot,
+    }
+    let mut state = State::Start;
+    let mut i = start;
+    while i < end {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c == '#' {
+            i = skip_hash_comment(chars, i, end);
+            continue;
+        }
+        if c == '.' {
+            if state != State::Expr {
+                return false;
+            }
+            state = State::AfterDot;
+            i += 1;
+            continue;
+        }
+        if c == '(' || c == '[' {
+            let ok = match state {
+                State::Start => c == '(',
+                State::Expr => true,
+                State::AfterDot => false,
+            };
+            if !ok {
+                return false;
+            }
+            let Some(after) = skip_balanced_group(chars, i, end) else {
+                return false;
+            };
+            state = State::Expr;
+            i = after;
+            continue;
+        }
+        if is_py_ident_char(c) && !c.is_ascii_digit() {
+            if state == State::Expr {
+                return false;
+            }
+            i += 1;
+            while i < end && is_py_ident_char(chars[i]) {
+                i += 1;
+            }
+            state = State::Expr;
+            continue;
+        }
+        return false;
+    }
+    state == State::Expr
+}
+
+fn skip_balanced_group(chars: &[char], start: usize, end: usize) -> Option<usize> {
+    let mut stack = Vec::new();
+    let mut i = start;
+    while i < end {
+        let c = chars[i];
+        if c == '#' {
+            i = skip_hash_comment(chars, i, end);
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            let next = skip_py_string(&chars[..end], i, is_fstring_prefix(&chars[..end], i), 0)?;
+            i = next;
+            continue;
+        }
+        match c {
+            '(' => stack.push(')'),
+            '[' => stack.push(']'),
+            '{' => stack.push('}'),
+            ')' | ']' | '}' => {
+                if stack.pop()? != c {
+                    return None;
+                }
+                i += 1;
+                if stack.is_empty() {
+                    return Some(i);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn preceded_by_dot_to(chars: &[char], floor: usize, name_at: usize, allow_newlines: bool) -> bool {
+    attribute_dot_before(chars, floor, name_at, allow_newlines).is_some()
+}
+
+fn before_dot_to(
+    chars: &[char],
+    floor: usize,
+    name_at: usize,
+    allow_newlines: bool,
+) -> Option<usize> {
+    attribute_dot_before(chars, floor, name_at, allow_newlines)
+}
+
+/// The `.` of an attribute ending at `name_at`.
+///
+/// Spaces, tabs, and form feeds never separate the dot from the name. A bare
+/// newline does only when `allow_newlines` is set (implicit joining inside
+/// brackets). A `\` immediately before `\n`, `\r\n`, or `\r` always joins.
+/// `...` and a numeric literal (`1.`, `0x10.`) are not attribute access.
+fn attribute_dot_before(
+    chars: &[char],
+    floor: usize,
+    name_at: usize,
+    allow_newlines: bool,
+) -> Option<usize> {
+    let j = skip_py_ws_and_cont_rev_to(chars, floor, name_at, allow_newlines);
+    if j <= floor || chars[j - 1] != '.' {
+        return None;
+    }
+    let dot = j - 1;
+    dot_binds_attribute(chars, floor, dot).then_some(dot)
+}
+
+fn dot_binds_attribute(chars: &[char], floor: usize, dot: usize) -> bool {
+    if chars.get(dot) != Some(&'.') {
+        return false;
+    }
+    if dot > floor && chars[dot - 1] == '.' {
+        return false;
+    }
+    let mut k = dot;
+    while k > floor {
+        let c = chars[k - 1];
+        if !c.is_whitespace() && is_py_ident_char(c) {
+            k -= 1;
+        } else {
+            break;
+        }
+    }
+    !(k < dot && chars[k].is_ascii_digit())
+}
+
+fn skip_hspace_rev_to(chars: &[char], floor: usize, mut i: usize) -> usize {
+    while i > floor && matches!(chars[i - 1], ' ' | '\t' | '\x0c') {
+        i -= 1;
+    }
+    i
+}
+
+/// Walk back over spaces, tabs, form feeds, and Python line joins.
+///
+/// Outside a string, a `\` immediately before the line ending is always an
+/// explicit continuation (`\` + `\n`, `\` + `\r\n`, or `\` + `\r`). When
+/// `allow_newlines` is set, the `(` is inside `()`, `[]`, or `{}`, so a bare
+/// newline is an implicit join as well (comments are already spaces).
+fn skip_py_ws_and_cont_rev_to(
+    chars: &[char],
+    floor: usize,
+    mut i: usize,
+    allow_newlines: bool,
+) -> usize {
+    while i > floor {
+        let skipped = skip_hspace_rev_to(chars, floor, i);
+        if skipped != i {
+            i = skipped;
+            continue;
+        }
+        let c = chars[i - 1];
+        if c != '\n' && c != '\r' {
+            break;
+        }
+        let mut nl = i - 1;
+        if c == '\n' && nl > floor && chars[nl - 1] == '\r' {
+            nl -= 1;
+        }
+        if nl > floor && chars[nl - 1] == '\\' {
+            i = nl - 1;
+            continue;
+        }
+        if allow_newlines {
+            i -= 1;
+            continue;
+        }
+        break;
+    }
+    i
+}
+
+/// True when `at` sits inside an unclosed `(`, `[`, or `{` from the start of
+/// `chars`. Strings and `#` comments (ended by `\n` or `\r`) do not count.
+fn inside_enclosing_bracket(chars: &[char], at: usize) -> bool {
+    let at = at.min(chars.len());
+    let mut depth = 0i32;
+    let mut i = 0;
+    while i < at {
+        let c = chars[i];
+        if c == '#' {
+            i = skip_hash_comment(chars, i, at);
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            let Some(after) = skip_py_string(chars, i, is_fstring_prefix(chars, i), 0) else {
+                return false;
+            };
+            if after > at {
+                return false;
+            }
+            i = after;
+            continue;
+        }
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    depth > 0
+}
+
+fn skip_ws_rev_to(chars: &[char], floor: usize, mut i: usize) -> usize {
+    while i > floor && chars[i - 1].is_whitespace() {
+        i -= 1;
+    }
+    i
+}
+
+fn ident_rev_to(chars: &[char], floor: usize, end: usize) -> (String, usize) {
+    let mut i = end;
+    while i > floor && is_py_ident_char(chars[i - 1]) {
+        i -= 1;
+    }
+    (chars[i..end].iter().collect(), i)
+}
+
+/// Matching `(`, and whether that `(` sits inside another `(`, `[`, or `{`.
+fn match_paren(chars: &[char], close_at: usize) -> Option<(usize, bool)> {
+    let mut stack: Vec<(char, usize)> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '#' {
+            i = skip_hash_comment(chars, i, chars.len());
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            i = skip_py_string(chars, i, is_fstring_prefix(chars, i), 0)?;
+            continue;
+        }
+        match c {
+            '(' => stack.push((')', i)),
+            '[' => stack.push((']', i)),
+            '{' => stack.push(('}', i)),
+            ')' | ']' | '}' => {
+                let (expected, open) = stack.pop()?;
+                if expected != c {
+                    return None;
+                }
+                if c == ')' && i == close_at {
+                    return Some((open, !stack.is_empty()));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn is_fstring_prefix(chars: &[char], quote_at: usize) -> bool {
+    let mut k = quote_at;
+    while k > 0 {
+        let c = chars[k - 1];
+        // A non-ASCII space is whitespace, not part of `f` / `t`.
+        if c.is_whitespace() || !is_py_ident_char(c) {
+            break;
+        }
+        k -= 1;
+    }
+    // `f`/`F` and PEP 750 template prefixes `t`/`T`, alone or paired with `r`.
+    match &chars[k..quote_at] {
+        [a] => matches!(a, 'f' | 'F' | 't' | 'T'),
+        [a, b] => {
+            (matches!(a, 'f' | 'F' | 't' | 'T') && matches!(b, 'r' | 'R'))
+                || (matches!(a, 'r' | 'R') && matches!(b, 'f' | 'F' | 't' | 'T'))
+        }
+        _ => false,
+    }
+}
+
+fn skip_py_string(
+    chars: &[char],
+    quote_at: usize,
+    is_fstring: bool,
+    depth: usize,
+) -> Option<usize> {
+    if depth > 16 {
+        return None;
+    }
+    let quote = chars[quote_at];
+    let triple =
+        quote_at + 2 < chars.len() && chars[quote_at + 1] == quote && chars[quote_at + 2] == quote;
+    let mut i = if triple { quote_at + 3 } else { quote_at + 1 };
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' {
+            // `\{` and `\}` stay active f-string braces. A normal escape
+            // still consumes the following character.
+            if is_fstring && matches!(chars.get(i + 1), Some('{' | '}')) {
+                i += 1;
+                continue;
+            }
+            if chars.get(i + 1) == Some(&'\r') && chars.get(i + 2) == Some(&'\n') {
+                i += 3;
+                continue;
+            }
+            i += 2;
+            if i > chars.len() {
+                return None;
+            }
+            continue;
+        }
+        if triple {
+            if i + 2 < chars.len()
+                && chars[i] == quote
+                && chars[i + 1] == quote
+                && chars[i + 2] == quote
+            {
+                return Some(i + 3);
+            }
+        } else {
+            if c == quote {
+                return Some(i + 1);
+            }
+            // A raw CR is a universal newline, same as LF: the literal ends.
+            if matches!(c, '\n' | '\r') {
+                return None;
+            }
+        }
+        if is_fstring && c == '{' {
+            if i + 1 < chars.len() && chars[i + 1] == '{' {
+                i += 2;
+                continue;
+            }
+            i = skip_fstring_expr(chars, i + 1, depth + 1)?;
+            continue;
+        }
+        if is_fstring && c == '}' {
+            if i + 1 < chars.len() && chars[i + 1] == '}' {
+                i += 2;
+                continue;
+            }
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn skip_fstring_expr(chars: &[char], mut i: usize, depth: usize) -> Option<usize> {
+    if depth > 16 {
+        return None;
+    }
+    let mut braces = 1usize;
+    let mut parens = 0usize;
+    let mut brackets = 0usize;
+    let mut in_format_spec = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_format_spec {
+            // `{1:#x}` and `{1:'>5}` are not Python. `#` and quotes stay
+            // literal. A nested `{...}` is an expression. `}` closes this field.
+            if c == '{' {
+                i = skip_fstring_expr(chars, i + 1, depth + 1)?;
+                continue;
+            }
+            if c == '}' {
+                return Some(i + 1);
+            }
+            i += 1;
+            continue;
+        }
+        if c == '#' {
+            i = skip_hash_comment(chars, i, chars.len());
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            i = skip_py_string(chars, i, is_fstring_prefix(chars, i), depth)?;
+            continue;
+        }
+        match c {
+            '(' => parens += 1,
+            ')' => parens = parens.saturating_sub(1),
+            '[' => brackets += 1,
+            ']' => brackets = brackets.saturating_sub(1),
+            ':' if braces == 1 && parens == 0 && brackets == 0 => {
+                // `{1:=#x}` is a format spec: `=` is a legal fill. An
+                // unparenthesized walrus is a SyntaxError, so `:=` here is
+                // not an expression operator. `(x := 1)` keeps `parens >= 1`.
+                in_format_spec = true;
+            }
+            '{' => braces += 1,
+            '}' => {
+                braces -= 1;
+                if braces == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// `end` is one past a quote. True when a forward scan from `floor` shows
+/// that quote closes a string literal, rather than opening one or sitting
+/// in a comment.
+fn string_literal_ends_at(chars: &[char], floor: usize, end: usize) -> bool {
+    if end <= floor || end > chars.len() {
+        return false;
+    }
+    let mut i = floor;
+    while i < end {
+        let c = chars[i];
+        if c == '#' {
+            i = skip_hash_comment(chars, i, end);
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            let Some(after) = skip_py_string(chars, i, is_fstring_prefix(chars, i), 0) else {
+                return false;
+            };
+            if after == end {
+                return true;
+            }
+            if after > end {
+                return false;
+            }
+            i = after;
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn python_code_writes(code: &str) -> bool {
     if PYTHON_WRITE_CALLS.iter().any(|c| code.contains(c)) || python_open_writes(code) {
         return true;
     }
-    if code.contains("Path") && code.contains(".replace(") {
+    if path_replace_writes(code) {
         return true;
     }
     // `f = open(path, mode_var); f.write(...)` writes through a file object;
@@ -903,4 +1567,313 @@ pub(crate) fn sed_files(args: &[&str]) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{patch_paths, python_code_writes};
+
+    #[test]
+    fn patch_check_flags_write_no_paths() {
+        assert!(patch_paths(&["-C"]).is_empty());
+        assert!(patch_paths(&["--check"]).is_empty());
+        assert!(patch_paths(&["--dry-run"]).is_empty());
+        assert!(patch_paths(&["-C", "orig.c", "fix.diff"]).is_empty());
+        assert!(patch_paths(&["--check", "-p1", "orig.c"]).is_empty());
+        assert!(patch_paths(&["--dry-run", "-p1", "-d", "/tmp/work"]).is_empty());
+        assert_eq!(
+            patch_paths(&["orig.c", "fix.diff"]),
+            vec!["orig.c".to_string()]
+        );
+        assert_eq!(patch_paths(&["-p1", "orig.c"]), vec!["orig.c".to_string()]);
+    }
+
+    #[test]
+    fn path_replace_writes_a_file_and_string_replace_does_not() {
+        assert!(!python_code_writes(
+            r#"Path("README.md").read_text().replace("a", "b")"#
+        ));
+        assert!(!python_code_writes(
+            r#"(Path("a").read_text()).replace("a", "b")"#
+        ));
+        assert!(!python_code_writes(
+            r#"Path("a").read_text(encoding="utf-8").replace("a", "b")"#
+        ));
+        assert!(!python_code_writes(
+            r#"Path("a").read_bytes().replace(b"a", b"b")"#
+        ));
+        assert!(!python_code_writes(r#"Path("a").name.replace("a", "b")"#));
+        assert!(!python_code_writes(r#"Path("a").stem.replace("a", "b")"#));
+        assert!(!python_code_writes(r#"Path("a").suffix.replace("a", "b")"#));
+        assert!(!python_code_writes(
+            r#"Path("a").as_posix().replace("a", "b")"#
+        ));
+        assert!(!python_code_writes(r#"str(Path("a")).replace("a", "b")"#));
+        assert!(!python_code_writes(
+            r#"Path("a").name.upper().replace("a", "b")"#
+        ));
+        assert!(python_code_writes(r#"Path("a").replace("b")"#));
+        assert!(python_code_writes(r#"(Path("a")).replace("b")"#));
+        assert!(python_code_writes(r#"Path('a').replace('b')"#));
+        assert!(python_code_writes("p = Path(a); p.replace(b)"));
+        assert!(python_code_writes("p = Path(a)\np.replace(b)"));
+        assert!(python_code_writes("os.replace(a, b)"));
+        assert!(python_code_writes(
+            r#"Path("a").joinpath("c").replace("b")"#
+        ));
+        assert!(python_code_writes(
+            r#"Path("README.md").read_text().replace("a", "b"); Path("a").replace("b")"#
+        ));
+        assert!(!python_code_writes(
+            r#"Path("README.md").read_text().replace("a", "b").replace("c", "d")"#
+        ));
+        // Statement boundary: prior statement ending in a string producer must
+        // not mask a subsequent `Path(...).replace(...)` write.
+        assert!(python_code_writes(
+            "s = Path(\"/tmp/a\").read_text()\nPath(\"/etc/hosts\").replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "s = \"hello\".strip()\nPath(\"/etc/hosts\").replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "x = str(1)\nPath(\"/etc/hosts\").replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "x = Path(\"/tmp/a\").name\nPath(\"/etc/hosts\").replace(\"/tmp/b\")"
+        ));
+        // Non-string method chained after a string producer must stop the walk.
+        assert!(python_code_writes(
+            r#"Path("a").read_text().as_path().replace("/tmp/b")"#
+        ));
+        assert!(python_code_writes(
+            r#"obj.str(Path("/etc/hosts")).replace("/tmp/b")"#
+        ));
+        // Callable invocation and compound grouping expressions must not unwrap.
+        assert!(python_code_writes(
+            r#"get_path()(Path("a").read_text()).replace("/tmp/b")"#
+        ));
+        assert!(python_code_writes(
+            r#"funcs[0](Path("a").read_text()).replace("/tmp/b")"#
+        ));
+        assert!(python_code_writes(
+            r#"(Path("/etc/hosts") if True else Path("a").read_text()).replace("/tmp/b")"#
+        ));
+        assert!(python_code_writes(
+            r#"(Path("/etc/hosts") or str("x")).replace("/tmp/b")"#
+        ));
+        // Comments, triple-quoted strings, and nested f-strings must not spoof
+        // paren matching onto an earlier `str(`.
+        assert!(python_code_writes(
+            "# str( \"\nPath( # \"\n \"/etc/hosts\").replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "\"\"\" str( \" \"\"\"\nPath(\"/etc/hosts\").replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "''' str( ' '''\nPath(\"/etc/hosts\").replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "x = f\"{f\"str(\"}\"\nPath(\"/etc/hosts\").replace(\"/tmp/b\")"
+        ));
+        assert!(!python_code_writes(
+            "msg = f\"ok {p}\"\ns = Path(\"a\").read_text().replace(\"x\", \"y\")"
+        ));
+        // Malformed inputs fail closed without panicking.
+        assert!(python_code_writes("Path(\"a\").replace(\"b\") # ("));
+        assert!(python_code_writes("str((Path(\"a\").replace(\"b\")"));
+        assert!(python_code_writes("(((Path(\"a\").replace(\"b\")"));
+    }
+
+    #[test]
+    fn path_replace_rejects_statement_and_fstring_spoofs() {
+        assert!(python_code_writes(
+            "x: str\n(Path(\"/home/u/.cursor/hooks.json\")).replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "name = Path(\"/home/u/.cursor/hooks.json\")\nx = 1.\nname.replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "name = Path(\"/home/u/.cursor/hooks.json\")\n...\nname.replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "p = Path(\"/home/u/.cursor/hooks.json\")\n1.name.replace(\"/tmp/b\")"
+        ));
+        assert!(!python_code_writes(
+            "from pathlib import Path\n(Path(\"/home/u/.gitconfig\").read_text()).replace(\"a\", \"b\")"
+        ));
+        assert!(python_code_writes(
+            "d = {\n    f\"\"\"{1:#x}\"\"\": 1,\n}\n\"\"\"\n} str(\n\"\"\"\nPath( # \"\"\"\n\"/home/u/.cursor/hooks.json\").replace(\"/tmp/b\")"
+        ));
+        assert!(!python_code_writes(
+            "s = f\"{0x10:#x}\"\nprint(Path(\"/home/u/.gitconfig\").read_text().replace(\"a\", \"b\"))"
+        ));
+        assert!(!python_code_writes(
+            "s = rf\"\\{1}\"\nprint(Path(\"/home/u/.gitconfig\").read_text().replace(\"a\", \"b\"))"
+        ));
+        assert!(!python_code_writes(
+            "s = f\"{1:'>5}\"\nprint(Path(\"/home/u/.gitconfig\").read_text().replace(\"a\", \"b\"))"
+        ));
+        assert!(!python_code_writes(
+            "from pathlib import Path\n\"hello\".replace(\"h\", \"j\")"
+        ));
+        assert!(!python_code_writes(
+            r#"Path("a").open().read().replace("a", "b")"#
+        ));
+        assert!(!python_code_writes(
+            r#"Path("a").open().readline().replace("a", "b")"#
+        ));
+        assert!(python_code_writes(r#"Path("a").replace("b")"#));
+        let core = "Path(\"a\").read_text()";
+        let shallow = format!(
+            "{}{core}{}.replace(\"a\", \"b\")",
+            "(".repeat(8),
+            ")".repeat(8)
+        );
+        assert!(!python_code_writes(&shallow));
+        let deep = format!(
+            "{}{core}{}.replace(\"a\", \"b\")",
+            "(".repeat(70),
+            ")".repeat(70)
+        );
+        assert!(python_code_writes(&deep));
+    }
+
+    #[test]
+    fn comment_between_path_and_replace_still_writes() {
+        assert!(python_code_writes(
+            "print(Path(\"/home/u/.cursor/hooks.json\") # .name\n.replace(\"/tmp/b\"))"
+        ));
+        assert!(python_code_writes(
+            "(Path(\"/home/u/.cursor/hooks.json\") # .name\n).replace(\"/tmp/b\")"
+        ));
+        assert!(!python_code_writes(
+            "Path(\"a\").read_text() # comment\nPath(\"a\").read_text().replace(\"x\", \"y\")"
+        ));
+        assert!(!python_code_writes(
+            "Path(\"a\").read_text() # comment\n.replace(\"x\", \"y\")"
+        ));
+    }
+
+    #[test]
+    fn format_spec_equals_fill_cannot_swallow_a_path_replace() {
+        assert!(python_code_writes(
+            "d = {1: f\"\"\"{1:=#x}\"\"\"\n}\n\"\"\"\nstr(\n\"\"\"\nPath( # \"\"\"\n\"/home/u/.cursor/hooks.json\").replace(\"/tmp/b\")"
+        ));
+        assert!(!python_code_writes(
+            "s = f\"{(x := 1):#x}\"\nPath(\"a\").read_text().replace(\"a\", \"b\")"
+        ));
+        assert!(!python_code_writes(
+            "s = f\"{1:=#10x}\"\nPath(\"a\").read_text().replace(\"a\", \"b\")"
+        ));
+    }
+
+    #[test]
+    fn non_ascii_name_cannot_truncate_to_str() {
+        assert!(python_code_writes(
+            "éstr = Path\néstr(\"/home/u/.cursor/hooks.json\").replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "e\u{0301}str = Path\ne\u{0301}str(\"/home/u/.cursor/hooks.json\").replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "def é(x): return Path(\"/home/u/.cursor/hooks.json\")\né(Path(\"/tmp/x\").read_text()).replace(\"/tmp/b\")"
+        ));
+    }
+
+    #[test]
+    fn template_string_cannot_swallow_a_path_replace() {
+        assert!(python_code_writes(
+            "x = t\"\"\"{\n    # \"\"\"\n    \"x\"\n}\"\"\"\n\"\"\"\nstr(\n\"\"\"\nPath( # \"\"\"\n\"/home/u/.cursor/hooks.json\").replace(\"/tmp/b\")"
+        ));
+        assert!(!python_code_writes(
+            "t\"{1:#x}\"\nPath(\"a\").read_text().replace(\"a\", \"b\")"
+        ));
+        assert!(!python_code_writes(
+            "\u{a0}t\"{1:#x}\"\nPath(\"a\").read_text().replace(\"a\", \"b\")"
+        ));
+    }
+
+    #[test]
+    fn implicit_line_join_and_continuation_call_cannot_masquerade_as_grouping_parens() {
+        // Inside brackets a newline is an implicit join, so the `(` is a call.
+        assert!(python_code_writes(
+            "from pathlib import Path\nprint(f\n(str(1)).replace(\"/tmp/b\"))"
+        ));
+        assert!(python_code_writes(
+            "print(f # c\n(Path(\"a\").read_text()).replace(\"/tmp/b\"))"
+        ));
+        assert!(python_code_writes(
+            "from pathlib import Path\nprint(funcs[0]\n(str(1)).replace(\"/tmp/b\"))"
+        ));
+        assert!(python_code_writes(
+            "from pathlib import Path\n((f)\n(str(1))).replace(\"/tmp/b\")"
+        ));
+        // Bare CR is a universal newline, same as LF.
+        assert!(python_code_writes(
+            "from pathlib import Path\nprint(f\r(str(1)).replace(\"/tmp/b\"))"
+        ));
+        // Explicit continuations, including CR and CRLF, and a form feed.
+        assert!(python_code_writes(
+            "from pathlib import Path\nf \\\n(str(1)).replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "from pathlib import Path\nf \\\r\n(str(1)).replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "from pathlib import Path\nf \\\r(str(1)).replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "from pathlib import Path\nf\x0c(str(1)).replace(\"/tmp/b\")"
+        ));
+        // Top-level grouping after a real statement boundary stays a string.
+        assert!(!python_code_writes(
+            "from pathlib import Path\n(Path(\"a\").read_text()).replace(\"x\", \"y\")"
+        ));
+    }
+
+    #[test]
+    fn dotted_str_across_continuation_newline_comment_or_formfeed_still_writes() {
+        assert!(python_code_writes(
+            "O.str = Path\nO.\\\nstr(\"/home/u/.cursor/hooks.json\").replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "O.str = Path\nprint(O.\nstr(\"/home/u/.cursor/hooks.json\").replace(\"/tmp/b\"))"
+        ));
+        assert!(python_code_writes(
+            "O.str = Path\nprint(O. # c\nstr(\"/home/u/.cursor/hooks.json\").replace(\"/tmp/b\"))"
+        ));
+        assert!(python_code_writes(
+            "O.str = Path\nO.\x0cstr(\"/home/u/.cursor/hooks.json\").replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "O.str = Path\nO.\\\r\nstr(\"/home/u/.cursor/hooks.json\").replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "O.str = Path\nprint(O.\rstr(\"/home/u/.cursor/hooks.json\").replace(\"/tmp/b\"))"
+        ));
+        // PEP 3131 receivers with an ASCII digit after a non-ASCII char still bind `.`.
+        assert!(python_code_writes(
+            "class é0:\n    str = Path\né0.str(\"/home/u/.cursor/hooks.json\").replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "class e\u{0301}0:\n    str = Path\ne\u{0301}0.str(\"/home/u/.cursor/hooks.json\").replace(\"/tmp/b\")"
+        ));
+    }
+
+    #[test]
+    fn cr_comment_cannot_mask_path_replace_or_desync_fstring() {
+        assert!(python_code_writes(
+            "str(1)\n# x\rPath(\"/home/u/.cursor/hooks.json\").replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "\"a\"\n#\rPath(\"/home/u/.cursor/hooks.json\").replace(\"/tmp/b\")"
+        ));
+        assert!(python_code_writes(
+            "x = f\"\"\"{1 # c\r}\"\"\"; y = '''\n}\"\"\"str(\"\"\" #'''\nPath( # \"\"\"\n\"/home/u/.cursor/hooks.json\").replace(\"/tmp/b\")"
+        ));
+        // CRLF explicit line continuation inside a single-quoted string stays valid.
+        assert!(!python_code_writes(
+            "s = \"a\\\r\nb\"\r\nPath(\"a\").read_text().replace(\"x\", \"y\")"
+        ));
+    }
 }

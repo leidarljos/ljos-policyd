@@ -24,6 +24,7 @@ usage: ljos-policyd check|exec|capnp|explain|version -- argv...
 usage: ljos-policyd capnp [--user-allow PAT] [--config PATH] [--stdin | -- argv...]
 usage: ljos-policyd explain [--json|--sarif] [--user-allow PAT] [--config PATH] -- argv...
 usage: ljos-policyd check-mail --config PATH [--argv [--] RECIPIENT...]
+usage: ljos-policyd check-text [--config PATH] [--path TARGET_PATH] [--file FILE]
 usage: ljos-policyd replay [DENY_LOG]
 see the verb table in README.md
 ";
@@ -43,6 +44,7 @@ see the verb table in README.md
             "capnp",
             "explain",
             "check-mail",
+            "check-text",
             "replay",
             "version",
         ] {
