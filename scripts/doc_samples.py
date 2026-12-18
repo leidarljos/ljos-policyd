@@ -139,8 +139,57 @@ USAGE = (
     "usage: ljos-policyd check-mail --config PATH [--argv [--] RECIPIENT...]\n"
     "usage: ljos-policyd check-text [--config PATH] [--path TARGET_PATH] [--file FILE]\n"
     "usage: ljos-policyd replay [DENY_LOG]\n"
+    "usage: ljos-policyd rules [--json]\n"
     "see the verb table in README.md\n"
 )
+RULES_LISTING = """brace-cap	warn	a brace wider than the cap was not read
+chmod-setuid	warn	chmod or install sets the setuid or setgid bit
+container-escape	warn	privileged container or host-namespace escape in argv
+credential-mention	warn	a program names a credential path
+curl-pipe-shell	irreversible	a download is handed to a shell or an interpreter
+decoded-pipe-shell	warn	a decoder's output is handed to a shell
+exec-unresolved	warn	find -exec names a command the line does not show
+feeder-rm	warn	a feeder runs rm
+find-delete	irreversible	find -delete reaches outside /tmp and /var/tmp
+find-exec-rm	irreversible	find runs rm outside /tmp and /var/tmp
+git-branch-delete	warn	git branch -d or -D deletes a local branch
+git-clean-force	warn	git clean -f deletes untracked files
+git-discard-worktree	warn	git checkout or restore discards the work tree
+git-force-push	irreversible	a force push rewrites a published branch
+git-history-rewrite	warn	a history rewrite changes published commits
+git-push-delete	irreversible	a push deletes a remote branch
+git-reflog-expire	warn	git reflog expire drops reachable history
+git-reset-hard	warn	git reset --hard drops uncommitted work
+git-shell-value	warn	git shell value
+git-stash-clear	warn	git stash clear deletes every stash entry
+git-stash-drop	warn	git stash drop deletes a stash entry
+git-update-ref-delete	warn	git update-ref -d deletes a ref
+git-worktree-force-remove	warn	git worktree remove --force deletes a work tree
+mv-tree-outside	warn	mv replaces a tree outside the work tree
+nesting-unread	warn	a nested command past the depth cap was not read
+path-outside-workspace	irreversible	a path is outside the workspace
+persistence-tamper	warn	mutates host/repo persistence target (SSH keys, cron, systemd, hooks)
+python-dash-c	warn	Python -c is not run through uv
+python-dash-c-denied	warn	Python -c is not run through uv
+python-missing-pep723	irreversible	a Python file has no PEP 723 script block
+python-requires-uv-run	warn	Python is not run through uv
+raw-disk	warn	a command writes a block device
+reads-credential	irreversible	a command reads a credential file
+reverse-shell	warn	reverse-shell socket execution pattern in argv
+rm-rf-outside-tmp	irreversible	a recursive delete reaches outside /tmp and /var/tmp
+rsync-delete-outside	irreversible	rsync --delete reaches outside the work tree
+seat-guard-path	warn	a command writes a seat or policy file
+session-kill	warn	a broadcast or session-terminating signal kills the login session
+shell-secret-in-argv	irreversible	a secret is on the command line
+sudo	warn	a privilege runner is on the command
+terminal-escape-injection	warn	raw ANSI/OSC terminal escape injection in argv
+unicode-bidi-override	warn	Trojan Source bidirectional Unicode control character in argv
+unicode-invisible-char	warn	zero-width or invisible Unicode obfuscator in argv
+unicode-tag-smuggling	warn	invisible Unicode Tag Plane smuggling character in argv
+unicode-variation-stego	warn	supplementary Unicode Variation Selector steganography in argv
+writes-outside	warn	writes outside
+"""
+
 REPLAY = (
     "was deny\tgit-force-push\tnow allow\twarn\tgit-force-push\t"
     "a force push rewrites a published branch\t"
@@ -419,4 +468,11 @@ def reference(cog):
     _expect_capnp()
     cog.outl("$ ljos-policyd capnp -- true | wc -c")
     cog.outl(str(CAPNP_TRUE_BYTES))
+    _run(cog, ["rules"], RULES_LISTING)
     _end(cog, True)
+
+
+def readme_rules(cog):
+    _fence(cog, False)
+    _run(cog, ["rules"], RULES_LISTING)
+    _end(cog, False)

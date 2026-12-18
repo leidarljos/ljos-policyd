@@ -26,6 +26,7 @@ usage: ljos-policyd explain [--json|--sarif] [--user-allow PAT] [--config PATH] 
 usage: ljos-policyd check-mail --config PATH [--argv [--] RECIPIENT...]
 usage: ljos-policyd check-text [--config PATH] [--path TARGET_PATH] [--file FILE]
 usage: ljos-policyd replay [DENY_LOG]
+usage: ljos-policyd rules [--json]
 see the verb table in README.md
 ";
     for verb in ["help", "--help", "-h"] {
@@ -46,6 +47,7 @@ see the verb table in README.md
             "check-mail",
             "check-text",
             "replay",
+            "rules",
             "version",
         ] {
             assert!(text.contains(name), "{verb} missing {name} in {text}");

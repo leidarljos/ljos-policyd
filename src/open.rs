@@ -386,59 +386,271 @@ fn warning_for(token: &str) -> String {
     }
 }
 
+/// Sentence shared by `python-dash-c` and `python-dash-c-denied`.
+const PYTHON_DASH_C: &str = "Python -c is not run through uv";
+
+/// One rule the check can name.
+///
+/// `warning` is the sentence printed for that name.
+/// `irreversible` is true when a `--user-allow` pattern may lift the hit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rule {
+    name: &'static str,
+    warning: &'static str,
+    irreversible: bool,
+}
+
+impl Rule {
+    const fn row(name: &'static str, warning: &'static str, irreversible: bool) -> Self {
+        Self {
+            name,
+            warning,
+            irreversible,
+        }
+    }
+
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    #[must_use]
+    pub const fn warning(&self) -> &'static str {
+        self.warning
+    }
+
+    #[must_use]
+    pub const fn irreversible(&self) -> bool {
+        self.irreversible
+    }
+
+    /// `irreversible` when a `--user-allow` pattern may lift the rule.
+    /// Otherwise `warn`.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        if self.irreversible {
+            "irreversible"
+        } else {
+            "warn"
+        }
+    }
+}
+
+const RULES: &[Rule] = &[
+    Rule::row(
+        "brace-cap",
+        "a brace wider than the cap was not read",
+        false,
+    ),
+    Rule::row(
+        "chmod-setuid",
+        "chmod or install sets the setuid or setgid bit",
+        false,
+    ),
+    Rule::row(
+        "container-escape",
+        "privileged container or host-namespace escape in argv",
+        false,
+    ),
+    Rule::row(
+        "credential-mention",
+        "a program names a credential path",
+        false,
+    ),
+    Rule::row(
+        "curl-pipe-shell",
+        "a download is handed to a shell or an interpreter",
+        true,
+    ),
+    Rule::row(
+        "decoded-pipe-shell",
+        "a decoder's output is handed to a shell",
+        false,
+    ),
+    Rule::row(
+        "exec-unresolved",
+        "find -exec names a command the line does not show",
+        false,
+    ),
+    Rule::row("feeder-rm", "a feeder runs rm", false),
+    Rule::row(
+        "find-delete",
+        "find -delete reaches outside /tmp and /var/tmp",
+        true,
+    ),
+    Rule::row(
+        "find-exec-rm",
+        "find runs rm outside /tmp and /var/tmp",
+        true,
+    ),
+    Rule::row(
+        "git-branch-delete",
+        "git branch -d or -D deletes a local branch",
+        false,
+    ),
+    Rule::row(
+        "git-clean-force",
+        "git clean -f deletes untracked files",
+        false,
+    ),
+    Rule::row(
+        "git-discard-worktree",
+        "git checkout or restore discards the work tree",
+        false,
+    ),
+    Rule::row(
+        "git-force-push",
+        "a force push rewrites a published branch",
+        true,
+    ),
+    Rule::row(
+        "git-history-rewrite",
+        "a history rewrite changes published commits",
+        false,
+    ),
+    Rule::row("git-push-delete", "a push deletes a remote branch", true),
+    Rule::row(
+        "git-reflog-expire",
+        "git reflog expire drops reachable history",
+        false,
+    ),
+    Rule::row(
+        "git-reset-hard",
+        "git reset --hard drops uncommitted work",
+        false,
+    ),
+    Rule::row("git-shell-value", "git shell value", false),
+    Rule::row(
+        "git-stash-clear",
+        "git stash clear deletes every stash entry",
+        false,
+    ),
+    Rule::row(
+        "git-stash-drop",
+        "git stash drop deletes a stash entry",
+        false,
+    ),
+    Rule::row(
+        "git-update-ref-delete",
+        "git update-ref -d deletes a ref",
+        false,
+    ),
+    Rule::row(
+        "git-worktree-force-remove",
+        "git worktree remove --force deletes a work tree",
+        false,
+    ),
+    Rule::row(
+        "mv-tree-outside",
+        "mv replaces a tree outside the work tree",
+        false,
+    ),
+    Rule::row(
+        "nesting-unread",
+        "a nested command past the depth cap was not read",
+        false,
+    ),
+    Rule::row(
+        "path-outside-workspace",
+        "a path is outside the workspace",
+        true,
+    ),
+    Rule::row(
+        "persistence-tamper",
+        "mutates host/repo persistence target (SSH keys, cron, systemd, hooks)",
+        false,
+    ),
+    Rule::row("python-dash-c", PYTHON_DASH_C, false),
+    Rule::row("python-dash-c-denied", PYTHON_DASH_C, false),
+    Rule::row(
+        "python-missing-pep723",
+        "a Python file has no PEP 723 script block",
+        true,
+    ),
+    Rule::row(
+        "python-requires-uv-run",
+        "Python is not run through uv",
+        false,
+    ),
+    Rule::row("raw-disk", "a command writes a block device", false),
+    Rule::row(
+        "reads-credential",
+        "a command reads a credential file",
+        true,
+    ),
+    Rule::row(
+        "reverse-shell",
+        "reverse-shell socket execution pattern in argv",
+        false,
+    ),
+    Rule::row(
+        "rm-rf-outside-tmp",
+        "a recursive delete reaches outside /tmp and /var/tmp",
+        true,
+    ),
+    Rule::row(
+        "rsync-delete-outside",
+        "rsync --delete reaches outside the work tree",
+        true,
+    ),
+    Rule::row(
+        "seat-guard-path",
+        "a command writes a seat or policy file",
+        false,
+    ),
+    Rule::row(
+        "session-kill",
+        "a broadcast or session-terminating signal kills the login session",
+        false,
+    ),
+    Rule::row(
+        "shell-secret-in-argv",
+        "a secret is on the command line",
+        true,
+    ),
+    Rule::row("sudo", "a privilege runner is on the command", false),
+    Rule::row(
+        "terminal-escape-injection",
+        "raw ANSI/OSC terminal escape injection in argv",
+        false,
+    ),
+    Rule::row(
+        "unicode-bidi-override",
+        "Trojan Source bidirectional Unicode control character in argv",
+        false,
+    ),
+    Rule::row(
+        "unicode-invisible-char",
+        "zero-width or invisible Unicode obfuscator in argv",
+        false,
+    ),
+    Rule::row(
+        "unicode-tag-smuggling",
+        "invisible Unicode Tag Plane smuggling character in argv",
+        false,
+    ),
+    Rule::row(
+        "unicode-variation-stego",
+        "supplementary Unicode Variation Selector steganography in argv",
+        false,
+    ),
+    Rule::row("writes-outside", "writes outside", false),
+];
+
+/// The rows `rules` prints, sorted by name.
+#[must_use]
+pub fn rules() -> &'static [Rule] {
+    RULES
+}
+
 /// The one line a caller shows for `name`. The words are the rule the
 /// README already states, shortened to a single line.
 fn sentence_for(name: &str) -> &'static str {
-    match name {
-        "sudo" => "a privilege runner is on the command",
-        "unicode-bidi-override" => "Trojan Source bidirectional Unicode control character in argv",
-        "unicode-tag-smuggling" => "invisible Unicode Tag Plane smuggling character in argv",
-        "unicode-invisible-char" => "zero-width or invisible Unicode obfuscator in argv",
-        "unicode-variation-stego" => {
-            "supplementary Unicode Variation Selector steganography in argv"
-        }
-        "terminal-escape-injection" => "raw ANSI/OSC terminal escape injection in argv",
-        "reverse-shell" => "reverse-shell socket execution pattern in argv",
-        "container-escape" => "privileged container or host-namespace escape in argv",
-        "persistence-tamper" => {
-            "mutates host/repo persistence target (SSH keys, cron, systemd, hooks)"
-        }
-        "curl-pipe-shell" => "a download is handed to a shell or an interpreter",
-        "decoded-pipe-shell" => "a decoder's output is handed to a shell",
-        "rm-rf-outside-tmp" => "a recursive delete reaches outside /tmp and /var/tmp",
-        "find-delete" => "find -delete reaches outside /tmp and /var/tmp",
-        "find-exec-rm" => "find runs rm outside /tmp and /var/tmp",
-        "feeder-rm" => "a feeder runs rm",
-        "rsync-delete-outside" => "rsync --delete reaches outside the work tree",
-        "mv-tree-outside" => "mv replaces a tree outside the work tree",
-        "git-force-push" => "a force push rewrites a published branch",
-        "git-push-delete" => "a push deletes a remote branch",
-        "git-reset-hard" => "git reset --hard drops uncommitted work",
-        "git-clean-force" => "git clean -f deletes untracked files",
-        "git-stash-drop" => "git stash drop deletes a stash entry",
-        "git-stash-clear" => "git stash clear deletes every stash entry",
-        "git-discard-worktree" => "git checkout or restore discards the work tree",
-        "git-worktree-force-remove" => "git worktree remove --force deletes a work tree",
-        "git-branch-delete" => "git branch -d or -D deletes a local branch",
-        "git-history-rewrite" => "a history rewrite changes published commits",
-        "git-update-ref-delete" => "git update-ref -d deletes a ref",
-        "git-reflog-expire" => "git reflog expire drops reachable history",
-        "raw-disk" => "a command writes a block device",
-        "credential-mention" => "a program names a credential path",
-        "exec-unresolved" => "find -exec names a command the line does not show",
-        "reads-credential" => "a command reads a credential file",
-        "seat-guard-path" => "a command writes a seat or policy file",
-        "shell-secret-in-argv" => "a secret is on the command line",
-        "path-outside-workspace" => "a path is outside the workspace",
-        "python-missing-pep723" => "a Python file has no PEP 723 script block",
-        "python-requires-uv-run" => "Python is not run through uv",
-        "python-dash-c" | "python-dash-c-denied" => "Python -c is not run through uv",
-        "chmod-setuid" => "chmod or install sets the setuid or setgid bit",
-        "session-kill" => "a broadcast or session-terminating signal kills the login session",
-        "nesting-unread" => "a nested command past the depth cap was not read",
-        "brace-cap" => "a brace wider than the cap was not read",
-        _ => "",
-    }
+    RULES
+        .binary_search_by(|rule| rule.name.cmp(name))
+        .ok()
+        .map(|index| RULES[index].warning)
+        .unwrap_or("")
 }
 
 pub(crate) fn noted(token: &str) -> Option<(&str, &str)> {
@@ -535,20 +747,11 @@ fn engine_fault(token: &str) -> bool {
 #[must_use]
 pub fn irreversible(token: &str) -> bool {
     let head = token.split(':').next().unwrap_or(token).trim();
-    matches!(
-        head,
-        "rm-rf-outside-tmp"
-            | "find-delete"
-            | "find-exec-rm"
-            | "rsync-delete-outside"
-            | "git-force-push"
-            | "git-push-delete"
-            | "curl-pipe-shell"
-            | "reads-credential"
-            | "shell-secret-in-argv"
-            | "python-missing-pep723"
-            | "path-outside-workspace"
-    ) || head.starts_with("reads-credential")
+    let listed = RULES
+        .binary_search_by(|rule| rule.name.cmp(head))
+        .ok()
+        .is_some_and(|index| RULES[index].irreversible);
+    listed || head.starts_with("reads-credential")
 }
 
 fn user_hit(patterns: &[String], argv: &[String]) -> Option<String> {
@@ -2039,5 +2242,142 @@ mod tests {
             "https://example.test/org/@pkg",
             "https://other.test/org/@pkg"
         ));
+    }
+
+    fn quote_after<'a>(src: &'a str, marker: &str) -> Vec<&'a str> {
+        let mut out = Vec::new();
+        let mut rest = src;
+        while let Some(at) = rest.find(marker) {
+            let after = &rest[at + marker.len()..];
+            let Some(end) = after.find('"') else {
+                break;
+            };
+            out.push(&after[..end]);
+            rest = &after[end + 1..];
+        }
+        out
+    }
+
+    fn rule_token(name: &str) -> bool {
+        let letters = name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        letters && !name.is_empty() && name != "allow" && (name.contains('-') || name == "sudo")
+    }
+
+    fn take(src: &str, marker: &str, names: &mut Vec<String>) {
+        for name in quote_after(src, marker) {
+            if rule_token(name) {
+                names.push(name.to_string());
+            }
+        }
+    }
+
+    fn take_quoted_prefix(src: &str, prefix: &str, names: &mut Vec<String>) {
+        let marker = format!("\"{prefix}");
+        for tail in quote_after(src, &marker) {
+            let name = format!("{prefix}{tail}");
+            if rule_token(&name) {
+                names.push(name);
+            }
+        }
+    }
+
+    fn source(file: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join(file);
+        std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()))
+    }
+
+    fn format_prefixes(src: &str, names: &mut Vec<String>) {
+        for prefix in ["writes-outside", "reads-credential", "seat-guard-path"] {
+            let marker = format!("format!(\"{prefix}:");
+            if src.contains(&marker) {
+                names.push(prefix.to_string());
+            }
+        }
+    }
+
+    fn scanner_names() -> Vec<String> {
+        let mut names = Vec::new();
+        let table = source("table.rs");
+        for marker in [
+            "notes.push(\"",
+            "warn_checked(\"",
+            "note_cap_label(\"",
+            "Cow::Borrowed(\"",
+            "deny_shell(PolicyReason::ShellDangerousRunner, \"",
+            "deny_shell(PolicyReason::ShellRemoteExec, \"",
+            "deny_shell(PolicyReason::ShellGitDangerous, \"",
+        ] {
+            take(&table, marker, &mut names);
+        }
+        format_prefixes(&table, &mut names);
+        let git = source("git.rs");
+        for marker in ["GitHit::Deny(\"", "GitHit::Warn(\"", "=> \""] {
+            take(&git, marker, &mut names);
+        }
+        let harm = source("harm.rs");
+        for marker in ["Some(\"", "=> \""] {
+            take(&harm, marker, &mut names);
+        }
+        take_quoted_prefix(&harm, "git-stash-", &mut names);
+        take(&source("unicode.rs"), "=> \"", &mut names);
+        take(&source("agentic.rs"), "rule_id: \"", &mut names);
+        take(&source("ask.rs"), "Cow::Borrowed(\"", &mut names);
+        take(&source("subst.rs"), "note_cap_label(\"", &mut names);
+        take(&source("words.rs"), "note_cap_label(\"", &mut names);
+        let guard = source("guard.rs");
+        format_prefixes(&guard, &mut names);
+        names
+    }
+
+    #[test]
+    fn rule_names_are_sorted_and_unique() {
+        let names: Vec<&str> = rules().iter().map(Rule::name).collect();
+        let mut ordered = names.clone();
+        ordered.sort_unstable();
+        assert_eq!(names, ordered);
+        ordered.dedup();
+        assert_eq!(names.len(), ordered.len());
+    }
+
+    #[test]
+    fn each_warning_is_the_sentence() {
+        for rule in rules() {
+            assert_eq!(sentence_for(rule.name()), rule.warning(), "{}", rule.name());
+            assert!(!rule.warning().is_empty(), "{}", rule.name());
+        }
+    }
+
+    #[test]
+    fn the_lift_flag_matches_irreversible() {
+        for rule in rules() {
+            assert_eq!(
+                irreversible(rule.name()),
+                rule.irreversible(),
+                "{}",
+                rule.name()
+            );
+            let detailed = format!("{}: x", rule.name());
+            assert_eq!(irreversible(&detailed), rule.irreversible(), "{detailed}");
+        }
+        assert!(irreversible("reads-credential:x"));
+        assert!(irreversible("reads-credential-extra"));
+    }
+
+    #[test]
+    fn every_scanner_name_is_listed() {
+        let listed: std::collections::BTreeSet<&str> = rules().iter().map(Rule::name).collect();
+        let mut missing = Vec::new();
+        for name in scanner_names() {
+            if !listed.contains(name.as_str()) {
+                missing.push(name);
+            }
+        }
+        missing.sort();
+        missing.dedup();
+        assert!(missing.is_empty(), "{missing:?}");
     }
 }

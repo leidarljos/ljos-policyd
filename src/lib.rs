@@ -52,7 +52,9 @@ pub use deny_log::{deny_log_path, replay_argv, set_thread_deny_log};
 
 pub use explain::{explain_argv, ExplainTrace, StageTrace};
 
-pub use open::{allow_annotation, default_consent_path, fault, judge_bytes, missing_tool, Context};
+pub use open::{
+    allow_annotation, default_consent_path, fault, judge_bytes, missing_tool, rules, Context, Rule,
+};
 
 pub use seat::{code_name, enable_inline_phronesis, token_for};
 

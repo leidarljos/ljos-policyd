@@ -13,7 +13,7 @@ use ljos_policyd::{
 };
 
 /// Exit status when a warning blocks, and when `check-mail`, `check-text`,
-/// or `replay` is used wrong.
+/// `replay`, or `rules` is used wrong.
 ///
 /// Claude Code treats a hook exit of 2 as a block of that tool call.
 /// The same status is already the usage error for a missing config.
@@ -33,12 +33,70 @@ usage: ljos-policyd explain [--json|--sarif] [--user-allow PAT] [--config PATH] 
 usage: ljos-policyd check-mail --config PATH [--argv [--] RECIPIENT...]
 usage: ljos-policyd check-text [--config PATH] [--path TARGET_PATH] [--file FILE]
 usage: ljos-policyd replay [DENY_LOG]
+usage: ljos-policyd rules [--json]
 see the verb table in README.md
 "
 }
 
 fn usage() {
     eprint!("{}", usage_text());
+}
+
+/// `rules` and `rules --json` print the table. Any other word is usage.
+fn rules_verb(args: &[String]) -> i32 {
+    let json = match args {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        _ => {
+            usage();
+            return BLOCKED;
+        }
+    };
+    let rows = ljos_policyd::rules();
+    if json {
+        println!("{}", rules_json(rows));
+    } else {
+        for rule in rows {
+            println!("{}\t{}\t{}", rule.name(), rule.kind(), rule.warning());
+        }
+    }
+    0
+}
+
+fn rules_json(rows: &[ljos_policyd::Rule]) -> String {
+    let mut out = String::from("[");
+    for (i, rule) in rows.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"name\":");
+        out.push_str(&json_string(rule.name()));
+        out.push_str(",\"kind\":");
+        out.push_str(&json_string(rule.kind()));
+        out.push_str(",\"warning\":");
+        out.push_str(&json_string(rule.warning()));
+        out.push('}');
+    }
+    out.push(']');
+    out
+}
+
+fn json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 fn main() {
@@ -313,6 +371,7 @@ fn run() -> i32 {
             }
             println!("{seen} logged {noun}: {}", parts.join(", "));
         }
+        "rules" => return rules_verb(&args),
         "version" | "--version" => {
             println!(
                 "ljos-policyd {} ({})",
