@@ -1,5 +1,6 @@
 //! Argv law CLI. Typed verdict is Cap'n `PolicyDecision` (see lib).
 //! `check-mail` reads an RFC 5322 message on stdin and prints allow.
+//! `check-text` reads a text and a private context config and prints allow.
 
 use std::env;
 use std::io::{self, Read, Write};
@@ -11,8 +12,8 @@ use ljos_policyd::{
     MAIL_MESSAGE_MAX,
 };
 
-/// Exit status when a warning blocks, and when `check-mail` or `replay`
-/// is used wrong.
+/// Exit status when a warning blocks, and when `check-mail`, `check-text`,
+/// or `replay` is used wrong.
 ///
 /// Claude Code treats a hook exit of 2 as a block of that tool call.
 /// The same status is already the usage error for a missing config.
@@ -21,15 +22,16 @@ const BLOCKED: i32 = 2;
 /// Maximum Cap'n `ShellCheck` stdin message size (4 MiB).
 const CAPNP_STDIN_MAX: u64 = 4 * 1024 * 1024;
 
-/// The usage lines. `help` prints them on stdout. A bad `check-mail`
-/// call prints them on stderr. The last line points at the verb table
-/// in the README.
+/// The usage lines. `help` prints them on stdout. A bad `check-mail` or
+/// `check-text` call prints them on stderr. The last line points at the
+/// verb table in the README.
 fn usage_text() -> &'static str {
     "\
 usage: ljos-policyd check|exec|capnp|explain|version -- argv...
 usage: ljos-policyd capnp [--user-allow PAT] [--config PATH] [--stdin | -- argv...]
 usage: ljos-policyd explain [--json|--sarif] [--user-allow PAT] [--config PATH] -- argv...
 usage: ljos-policyd check-mail --config PATH [--argv [--] RECIPIENT...]
+usage: ljos-policyd check-text [--config PATH] [--path TARGET_PATH] [--file FILE]
 usage: ljos-policyd replay [DENY_LOG]
 see the verb table in README.md
 "
@@ -232,6 +234,7 @@ fn run() -> i32 {
             let v = check_mail_argv(&buf, Path::new(&mail.config), &mail.recipients);
             println!("{}", v.json());
         }
+        "check-text" => return check_text_verb(&args),
         "replay" => {
             let path = args
                 .first()
@@ -440,6 +443,127 @@ fn blocks_on_warning(path: &str) -> bool {
         .unwrap_or(false)
 }
 
+struct TextArgs {
+    config: Option<String>,
+    path: Option<String>,
+    file: Option<String>,
+}
+
+/// `--config`, `--path`, and `--file` in either `--flag VALUE` or
+/// `--flag=VALUE` form. A repeated flag, a missing value, or any other
+/// word is a usage error. All three flags are optional.
+fn text_args(args: &[String]) -> Option<TextArgs> {
+    let mut config = None;
+    let mut path = None;
+    let mut file = None;
+    let mut i = 0;
+    while i < args.len() {
+        let (name, inline) = text_opt(args[i].as_str())?;
+        let (value, step) = match inline {
+            Some(value) => (value.to_string(), 1),
+            None => {
+                let value = args.get(i + 1)?;
+                if value.is_empty() || value.starts_with('-') {
+                    return None;
+                }
+                (value.clone(), 2)
+            }
+        };
+        if value.is_empty() {
+            return None;
+        }
+        let slot = match name {
+            "config" => &mut config,
+            "path" => &mut path,
+            "file" => &mut file,
+            _ => return None,
+        };
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(value);
+        i += step;
+    }
+    Some(TextArgs { config, path, file })
+}
+
+fn text_opt(arg: &str) -> Option<(&str, Option<&str>)> {
+    let rest = arg.strip_prefix("--")?;
+    let (name, inline) = if let Some((name, value)) = rest.split_once('=') {
+        (name, Some(value))
+    } else {
+        (rest, None)
+    };
+    matches!(name, "config" | "path" | "file").then_some((name, inline))
+}
+
+fn read_check_text(file: Option<&str>) -> Result<String, String> {
+    if let Some(path) = file {
+        let input = std::fs::File::open(path).map_err(|err| format!("{path}: {err}"))?;
+        read_limited(input, path)
+    } else {
+        read_limited(io::stdin(), "stdin")
+    }
+}
+
+fn read_limited(input: impl Read, what: &str) -> Result<String, String> {
+    let mut buf = Vec::new();
+    input
+        .take(MAIL_MESSAGE_MAX as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|err| format!("{what}: {err}"))?;
+    if buf.len() > MAIL_MESSAGE_MAX {
+        return Err(format!("input exceeds {MAIL_MESSAGE_MAX} bytes"));
+    }
+    String::from_utf8(buf).map_err(|_| "input is not utf-8".to_string())
+}
+
+/// `allow` on stdout when the text stays inside one context per group.
+/// `deny`, `context-separation`, and the context names when it does not.
+/// The config is resolved before the text is read. No config, or a missing
+/// default or env file, prints `allow` and does not read stdin or `--file`.
+/// An explicit path that is missing, or any present file that cannot be
+/// read or parsed, prints the error on stderr and does not read the text.
+fn check_text_verb(args: &[String]) -> i32 {
+    let Some(parsed) = text_args(args) else {
+        usage();
+        return BLOCKED;
+    };
+    let explicit = parsed.config.as_deref().map(Path::new);
+    let Some(spec) = ljos_policyd::resolve_context_config(explicit) else {
+        println!("allow");
+        return 0;
+    };
+    let cfg = match ljos_policyd::load_context_config(&spec) {
+        ljos_policyd::ContextConfigLoad::Absent => {
+            println!("allow");
+            return 0;
+        }
+        ljos_policyd::ContextConfigLoad::Error(err) => {
+            eprintln!("check-text: {err}");
+            return BLOCKED;
+        }
+        ljos_policyd::ContextConfigLoad::Ready(cfg) => cfg,
+    };
+    let text = match read_check_text(parsed.file.as_deref()) {
+        Ok(text) => text,
+        Err(err) => {
+            eprintln!("check-text: {err}");
+            return BLOCKED;
+        }
+    };
+    match cfg.violation(&text, parsed.path.as_deref()) {
+        Some(reason) => {
+            println!("deny\tcontext-separation\t{reason}");
+            BLOCKED
+        }
+        None => {
+            println!("allow");
+            0
+        }
+    }
+}
+
 struct MailArgs {
     config: String,
     recipients: Vec<String>,
@@ -518,6 +642,31 @@ mod tests {
         assert!(got.recipients.is_empty());
         assert!(mail_args(&args(&["--config", "mail.conf", "evil@blocked.test"])).is_none());
         assert!(mail_args(&args(&["--argv", "evil@blocked.test"])).is_none());
+    }
+
+    #[test]
+    fn check_text_flags_parse() {
+        let got = text_args(&args(&[
+            "--config",
+            "sep.toml",
+            "--path",
+            "Software/North/a.md",
+            "--file",
+            "note.txt",
+        ]))
+        .unwrap();
+        assert_eq!(got.config.as_deref(), Some("sep.toml"));
+        assert_eq!(got.path.as_deref(), Some("Software/North/a.md"));
+        assert_eq!(got.file.as_deref(), Some("note.txt"));
+        let got = text_args(&args(&["--config=sep.toml", "--path=a.md"])).unwrap();
+        assert_eq!(got.config.as_deref(), Some("sep.toml"));
+        assert_eq!(got.path.as_deref(), Some("a.md"));
+        assert!(got.file.is_none());
+        assert!(text_args(&args(&[])).unwrap().config.is_none());
+        assert!(text_args(&args(&["--config"])).is_none());
+        assert!(text_args(&args(&["--config", "sep.toml", "extra"])).is_none());
+        assert!(text_args(&args(&["--nope"])).is_none());
+        assert!(text_args(&args(&["--file="])).is_none());
     }
 
     #[test]

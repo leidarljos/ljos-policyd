@@ -41,7 +41,7 @@ import cog
 from scripts.crate_version import version_line
 cog.outl(version_line())
 ]]]
-ljos-policyd 0.8.1 (phronesis)
+ljos-policyd 0.9.0 (phronesis)
 [[[end]]]
 ```
 

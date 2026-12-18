@@ -137,6 +137,7 @@ USAGE = (
     "usage: ljos-policyd capnp [--user-allow PAT] [--config PATH] [--stdin | -- argv...]\n"
     "usage: ljos-policyd explain [--json|--sarif] [--user-allow PAT] [--config PATH] -- argv...\n"
     "usage: ljos-policyd check-mail --config PATH [--argv [--] RECIPIENT...]\n"
+    "usage: ljos-policyd check-text [--config PATH] [--path TARGET_PATH] [--file FILE]\n"
     "usage: ljos-policyd replay [DENY_LOG]\n"
     "see the verb table in README.md\n"
 )

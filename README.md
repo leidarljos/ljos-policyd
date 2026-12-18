@@ -152,7 +152,7 @@ readme_release_version(cog)
 ]]] -->
 ```console
 $ ljos-policyd version
-ljos-policyd 0.8.1 (phronesis)
+ljos-policyd 0.9.0 (phronesis)
 ```
 <!-- [[[end]]] -->
 
@@ -167,7 +167,7 @@ readme_host_version(cog)
 ]]] -->
 ```console
 $ ljos-policyd version
-ljos-policyd 0.8.1 (host table)
+ljos-policyd 0.9.0 (host table)
 ```
 <!-- [[[end]]] -->
 
@@ -179,6 +179,7 @@ ljos-policyd 0.8.1 (host table)
 | `exec -- ARGV` | prints a warning on stderr when a rule matches, then runs ARGV. `block-on-warning true` in `--config` prints the warning and `exec: not run because block-on-warning is on`, and does not run ARGV | ARGV's status, or 2 when that setting stops the command |
 | `capnp -- ARGV` | writes a packed Cap'n Proto `PolicyDecision` with decision allow | 0 |
 | `check-mail --config PATH [--argv [--] RECIPIENT...]` | reads one RFC 5322 message on stdin and prints JSON. The verdict is `allow`. `reasons` carry the rule and the warning | 0. A missing `--config` is usage and exits 2 |
+| `check-text [--config PATH] [--path TARGET_PATH] [--file FILE]` | reads stdin or `--file` and prints `allow`, or `deny` and `context-separation` when one group mixes contexts. The terms are not printed. The config is resolved before the text is read | 0. A deny exits 2. An explicit `--config` that is missing, unreadable, or malformed exits 2. A missing default or env file allows. A present default or env file that is unreadable or malformed exits 2 |
 | `replay [DENY_LOG]` | re-judges every line of a deny log with this build and the person's rules, and counts how many would run now | 0 when the log can be read. 2 when there is no log or it cannot be read |
 | `version` | the version and the backend | 0 |
 | `help`, `--help`, `-h` | prints the usage lines | 0 |
@@ -197,7 +198,7 @@ An argv of one word that holds whitespace or a shell operator is read as a shell
 | `allow`<TAB>`consent`<TAB>`rule` | a consent record matched |
 | `allow`<TAB>`user-rule`<TAB>`pattern` | a user allow matched |
 
-A warning blocks only when you ask for it. Put `block-on-warning true` in the file `--config PATH` names. It is off by default: without that line, a warning stays allow and the command runs. The last `block-on-warning` line in the file wins. For `check`, a line that would warn then prints `deny` with the same rule and warning, and `check` exits 2. For `exec`, the warning is printed on stderr, then `exec: not run because block-on-warning is on`, and the command is not run; the exit status is 2. A check that fails open is still allow with the setting on: an error, or a missing config file. `LJOS_POLICYD_DAEMON` is not read. `capnp` and `check-mail` do not read `block-on-warning`.
+A warning blocks only when you ask for it. Put `block-on-warning true` in the file `--config PATH` names. It is off by default: without that line, a warning stays allow and the command runs. The last `block-on-warning` line in the file wins. For `check`, a line that would warn then prints `deny` with the same rule and warning, and `check` exits 2. For `exec`, the warning is printed on stderr, then `exec: not run because block-on-warning is on`, and the command is not run; the exit status is 2. A check that fails open is still allow with the setting on: an error, or a missing config file. `LJOS_POLICYD_DAEMON` is not read. `capnp`, `check-mail`, and `check-text` do not read `block-on-warning`.
 
 `python x.py` and `python3 x.py` rewrite to `uv run x.py`, arguments included, when the working directory or a parent has `pyproject.toml` or `uv.lock`, or the script file has a PEP 723 `# /// script` block. Otherwise the line stays as written. `python -c` stays as written: `uv run` does not take `-c`. When that tree asks for uv, `python -m` becomes `uv run -m`.
 
@@ -240,6 +241,54 @@ The deny log records an irreversible hit, at `$LJOS_POLICYD_DENY_LOG`, or `$XDG_
 The person's word comes first. A rule in `$XDG_CONFIG_HOME/ljos/user-rules.json` with the verdict `allow` and the basis `person`, which `ljos rule --user PATTERN --verdict allow --why ...` writes only at the person's own terminal, prints `allow` for every line its pattern matches. The table and the pack are not run. The pattern is matched against the argv as one line, each of its pipelines, and a shell `-c` script and its pipelines, with the glob ljos uses. A runner cannot write such a rule.
 
 Makefile, npm, pnpm, yarn, bun and just recipes are not read. A python program is not analysed. Writing or mentioning an ordinary file is not a warning. `sudo`, a recursive `rm` outside `/tmp` and the build directories, a force push, a secret in an argument, a write of a hook or policy file (`seat-guard-path`), a remote shell, and a raw disk write each name a warning. `find -delete`, `find -exec rm`, and `xargs` or `parallel` running `rm` do too. So does `mv` onto `/dev/null` or another whole tree outside the work tree, and `rsync` with `--delete` over that tree. `git reset --hard`, `git clean -fd`, `git stash clear` or `drop`, and `git checkout -- .` or `git restore .` are warnings as well.
+
+## Context separation
+
+`check-text` reads one text on stdin, or the file `--file` names, up to
+the same size limit as `check-mail`. The config is `--config PATH` when
+that flag is present. Otherwise it is `LJOS_POLICYD_CONTEXT_CONFIG`, or
+`$XDG_CONFIG_HOME/ljos-policyd/context-separation.toml`, or
+`~/.config/ljos-policyd/context-separation.toml`.
+
+The file is a TOML subset: repeated `[[context]]` blocks with `name`,
+optional `group` (default `default`), `terms`, and optional `paths`.
+Terms match case-insensitively. A term is bounded on an end only when
+that end is a Unicode letter or digit, so `acme` does not match inside
+`macme`, `acmes`, or `coördinatie`, while `@employer.nl` matches inside
+`user@employer.nl` and `.employer.nl` matches inside `mail.employer.nl`.
+Paths match a prefix or a segment, ignoring case. `\` is `/`, repeated
+slashes collapse, `.` segments drop, and `..` resolves lexically. A
+pattern that ends in `/` keeps that trailing slash.
+
+Inside one group, terms from two contexts print `deny`,
+`context-separation`, the group, the context names, and the first line
+number of each. When `--path` matches one context, a term from another
+context in that group is the same deny, naming the path context, the
+other context, and the line. The path is not printed. Contexts in
+different groups do not conflict. A missing default or env file prints
+`allow` and exits 0 without reading stdin or `--file`. A default or env
+file that is present but unreadable or malformed exits 2, and so does an
+explicit path that is missing, unreadable, or malformed. Those errors do
+not read the text. An unknown key is `line N: unknown key`, and the key
+is not printed.
+
+```toml
+[[context]]
+name = "north-studio"
+group = "employers"
+terms = ["Acme Corp", "acme.example"]
+paths = ["Software/North/"]
+
+[[context]]
+name = "south-labs"
+group = "employers"
+terms = ["Globex"]
+paths = ["Software/South/"]
+```
+
+A text that contains both Acme Corp and Globex is denied. A note under
+`Software/North/` that contains Globex is denied. A note that contains
+only Acme Corp is allowed.
 
 ## Outbound mail
 

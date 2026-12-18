@@ -2,6 +2,20 @@
 
 <!-- towncrier release notes start -->
 
+## 0.9.0 (2026-12-18)
+
+### Features
+
+- `check-text` reads stdin or `--file` against a private context-separation config. Terms from two contexts in one group, or a term from another context when `--path` matches one context, print `deny`, `context-separation`, the group, the context names, and the line numbers. The terms and the path are not printed. The config is resolved before the text is read. A missing default or `LJOS_POLICYD_CONTEXT_CONFIG` file prints `allow` and does not read stdin or `--file`. An explicit `--config` that is missing, unreadable, or malformed exits 2 without reading the text. A default or env file that is present but unreadable or malformed exits 2 the same way.
+
+### Fixes
+
+- `patch -C` and `patch --check` name no file to write, as `patch --dry-run` already did.
+- A Python `Path(...).read_text().replace(...)`, `Path(...).name.replace(...)`, `Path(...).open().read().replace(...)`, `Path(...).open().readline().replace(...)`, `str(Path(...)).replace(...)`, or a string literal's `.replace(...)` is not a file write. `Path(...).replace(...)`, a later `p.replace(...)`, and `os.replace(...)` still are. A newline between a name and `(`, a `1.` or `...` before a name, and an f-string format spec cannot hide `Path.replace`.
+- A context term is bounded only on a Unicode alphanumeric end, so `@employer.nl` matches inside `user@employer.nl` and a short term does not match inside `coördinatie`, `café`, or `leiðarljós`.
+- Context paths collapse repeated slashes, drop `.`, and resolve `..` before the segment match. A pattern that ends in `/` keeps that slash.
+- An unknown key in a context-separation file is reported as `line N: unknown key`. The key is not printed.
+
 ## 0.8.1 (2026-12-16)
 
 ### Fixes
