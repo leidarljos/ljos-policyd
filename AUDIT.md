@@ -6,7 +6,7 @@ from scripts.doc_samples import audit_lines
 audit_lines(cog)
 ]]] -->
 Counted with `wc -l`.
-Rust outside the generated Cap'n schema is 31072 lines.
+Rust outside the generated Cap'n schema is 31074 lines.
 Generated schema is 9409 lines. `src/lib.rs` is 639 lines.
 <!-- [[[end]]] -->
 The bash lexer lives in `src/words.rs` (quotes), `src/shells.rs`

@@ -386,9 +386,6 @@ fn warning_for(token: &str) -> String {
     }
 }
 
-/// Sentence shared by `python-dash-c` and `python-dash-c-denied`.
-const PYTHON_DASH_C: &str = "Python -c is not run through uv";
-
 /// One rule the check can name.
 ///
 /// `warning` is the sentence printed for that name.
@@ -440,11 +437,6 @@ const RULES: &[Rule] = &[
     Rule::row(
         "brace-cap",
         "a brace wider than the cap was not read",
-        false,
-    ),
-    Rule::row(
-        "chmod-setuid",
-        "chmod or install sets the setuid or setgid bit",
         false,
     ),
     Rule::row(
@@ -510,11 +502,6 @@ const RULES: &[Rule] = &[
     ),
     Rule::row("git-push-delete", "a push deletes a remote branch", true),
     Rule::row(
-        "git-reflog-expire",
-        "git reflog expire drops reachable history",
-        false,
-    ),
-    Rule::row(
         "git-reset-hard",
         "git reset --hard drops uncommitted work",
         false,
@@ -560,8 +547,11 @@ const RULES: &[Rule] = &[
         "mutates host/repo persistence target (SSH keys, cron, systemd, hooks)",
         false,
     ),
-    Rule::row("python-dash-c", PYTHON_DASH_C, false),
-    Rule::row("python-dash-c-denied", PYTHON_DASH_C, false),
+    Rule::row(
+        "python-dash-c-denied",
+        "Python -c is not run through uv",
+        false,
+    ),
     Rule::row(
         "python-missing-pep723",
         "a Python file has no PEP 723 script block",
@@ -2379,5 +2369,17 @@ mod tests {
         missing.sort();
         missing.dedup();
         assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    #[test]
+    fn every_listed_name_is_emitted() {
+        let mut emitted = scanner_names();
+        take(&source("seat.rs"), "=> \"", &mut emitted);
+        let unused: Vec<&str> = rules()
+            .iter()
+            .map(Rule::name)
+            .filter(|name| !emitted.iter().any(|seen| seen == name))
+            .collect();
+        assert!(unused.is_empty(), "{unused:?}");
     }
 }

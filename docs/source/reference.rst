@@ -95,7 +95,6 @@ version parentheses. A source build without the library prints ``host table``.
    48
    $ ljos-policyd rules
    brace-cap   warn    a brace wider than the cap was not read
-   chmod-setuid    warn    chmod or install sets the setuid or setgid bit
    container-escape    warn    privileged container or host-namespace escape in argv
    credential-mention  warn    a program names a credential path
    curl-pipe-shell irreversible    a download is handed to a shell or an interpreter
@@ -110,7 +109,6 @@ version parentheses. A source build without the library prints ``host table``.
    git-force-push  irreversible    a force push rewrites a published branch
    git-history-rewrite warn    a history rewrite changes published commits
    git-push-delete irreversible    a push deletes a remote branch
-   git-reflog-expire   warn    git reflog expire drops reachable history
    git-reset-hard  warn    git reset --hard drops uncommitted work
    git-shell-value warn    git shell value
    git-stash-clear warn    git stash clear deletes every stash entry
@@ -121,7 +119,6 @@ version parentheses. A source build without the library prints ``host table``.
    nesting-unread  warn    a nested command past the depth cap was not read
    path-outside-workspace  irreversible    a path is outside the workspace
    persistence-tamper  warn    mutates host/repo persistence target (SSH keys, cron, systemd, hooks)
-   python-dash-c   warn    Python -c is not run through uv
    python-dash-c-denied    warn    Python -c is not run through uv
    python-missing-pep723   irreversible    a Python file has no PEP 723 script block
    python-requires-uv-run  warn    Python is not run through uv
