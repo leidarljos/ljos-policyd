@@ -1,7 +1,7 @@
 Command line
 ============
 
-``ljos-policyd check|exec|capnp|check-mail|replay|version``
+``ljos-policyd check|exec|capnp|check-mail|check-text|replay|version``
 
 On ``check`` and ``exec``, ``--user-allow PATTERN`` and ``--config PATH`` are this binary's
 flags, and only when they come before the command. A ``--`` ends them.
@@ -11,18 +11,28 @@ optional and is stripped.
 ``check-mail --config PATH [--argv [--] RECIPIENT...]``
 reads one RFC 5322 message on stdin. See "Outbound mail" below.
 
+``check-text [--config PATH] [--path TARGET_PATH] [--file FILE]``
+reads stdin, or the file ``--file`` names, and prints ``allow``. A mix of
+contexts in one group prints ``deny``, ``context-separation``, the group, the
+context names, and the line numbers. The configured terms are not printed.
+An explicit ``--config`` that is missing, unreadable, or malformed exits 2.
+A missing default config, or a missing ``LJOS_POLICYD_CONTEXT_CONFIG``, allows.
+A default or env file that is present but unreadable or malformed exits 2.
+Those errors do not read stdin or ``--file``.
+
 ``replay [DENY_LOG]`` re-judges every row of a deny log.
 
-============== ===================================================================================================================================================================================================================================================
+============== =============================================================================================================================================================================================================================================================================================================
 Verb           Meaning
-============== ===================================================================================================================================================================================================================================================
+============== =============================================================================================================================================================================================================================================================================================================
 ``check``      print ``allow``, or ``allow<TAB>warn<TAB>rule<TAB>warning``; exit 0. With ``block-on-warning true`` in the ``--config`` file, a line that would warn prints ``deny<TAB>rule<TAB>warning``; exit 2
 ``capnp``      write a packed Cap'n ``PolicyDecision`` with decision allow; exit 0. Does not read ``block-on-warning``
 ``exec``       print a warning on stderr when a rule matches, then run argv. The exit status is the program's. With ``block-on-warning true`` in ``--config``, print the warning and ``exec: not run because block-on-warning is on``, and do not run argv; exit 2
 ``check-mail`` JSON ``verdict`` ``allow``; ``reasons`` carry the rule and the warning; exit 0. A missing ``--config`` exits 2
+``check-text`` print ``allow``, or ``deny`` and ``context-separation`` when one group mixes contexts. The terms are not printed. An explicit ``--config`` that is missing, unreadable, or malformed exits 2. A missing default or env config allows. A present default or env config that is unreadable or malformed exits 2
 ``replay``     one line per log row, then a count; exit 0. No log, or a log that cannot be read, exits 2
 ``version``    print ``ljos-policyd <semver> (phronesis)`` or ``ljos-policyd <semver> (host table)``. ``--version`` prints the same line
-============== ===================================================================================================================================================================================================================================================
+============== =============================================================================================================================================================================================================================================================================================================
 
 Samples
 =======
@@ -37,7 +47,7 @@ version parentheses. A source build without the library prints ``host table``.
    $ ljos-policyd nonesuch
    allow   fail-open   unknown verb
    $ ljos-policyd version
-   ljos-policyd 0.8.1 (host table)
+   ljos-policyd 0.9.0 (host table)
    $ ljos-policyd check -- git status
    allow
    $ ljos-policyd check -- sudo id
@@ -63,6 +73,7 @@ version parentheses. A source build without the library prints ``host table``.
    usage: ljos-policyd capnp [--user-allow PAT] [--config PATH] [--stdin | -- argv...]
    usage: ljos-policyd explain [--json|--sarif] [--user-allow PAT] [--config PATH] -- argv...
    usage: ljos-policyd check-mail --config PATH [--argv [--] RECIPIENT...]
+   usage: ljos-policyd check-text [--config PATH] [--path TARGET_PATH] [--file FILE]
    usage: ljos-policyd replay [DENY_LOG]
    see the verb table in README.md
    $ echo $?
@@ -352,14 +363,14 @@ Variable             Meaning
 Exit statuses
 =============
 
-===== ===========================================================================================================================================================================
+===== =========================================================================================================================================================================================================================================================================================================================================
 Code  Meaning
-===== ===========================================================================================================================================================================
-0     a check, capnp, check-mail, version, or ``exec`` of a process that exited 0
-2     a ``check`` that printed ``deny``, an ``exec`` that did not run because block-on-warning is on, check-mail without ``--config``, or replay with no log or an unreadable log
+===== =========================================================================================================================================================================================================================================================================================================================================
+0     a check, capnp, check-mail, check-text, version, or ``exec`` of a process that exited 0
+2     a ``check`` that printed ``deny``, an ``exec`` that did not run because block-on-warning is on, check-mail without ``--config``, check-text when it denies, when the explicit config is missing, unreadable, or malformed, or when a present default or env config is unreadable or malformed, or replay with no log or an unreadable log
 127   ``exec`` could not spawn the program
 other ``exec`` of a process that exited with that code
-===== ===========================================================================================================================================================================
+===== =========================================================================================================================================================================================================================================================================================================================================
 
 What this crate is
 ==================

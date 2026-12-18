@@ -2811,6 +2811,8 @@ fn authorized_patch_and_git_apply_data_are_not_misclassified_as_shell_writes() {
         format!("patch -p 1 -F 3 -i {cfg}"),
         format!("patch -p1 src/lib.rs {cfg}"),
         format!("patch --dry-run -p1 -d {home}/.cursor < fix.diff"),
+        format!("patch -C -p1 -d {home}/.cursor < fix.diff"),
+        format!("patch --check -p1 -d {home}/.cursor < fix.diff"),
         "patch -p1 -o - < fix.diff".to_string(),
         format!(
             "patch -p1 <<'EOF'\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-rm -rf /srv/x\n+echo ok > {hooks}\nEOF"
@@ -2826,6 +2828,7 @@ fn authorized_patch_and_git_apply_data_are_not_misclassified_as_shell_writes() {
         format!("patch -p1 -d {home}/.cursor < fix.diff"),
         format!("patch -p1 {gitcfg} < fix.diff"),
         format!("patch -p1 -o {hooks} < fix.diff"),
+        format!("patch {gitcfg} fix.diff"),
         format!("tar -xf x.tar -C {home}/.cursor"),
     ] {
         let got = v(&["bash", "-c", &bad]);
@@ -2851,6 +2854,12 @@ fn python_data_and_heredocs_are_not_misclassified_as_shell_writes() {
 
     for ok in [
         format!("python3 -c \"print(open('{gitcfg}').read())\""),
+        format!(
+            "python3 -c \"from pathlib import Path; print(Path('{gitcfg}').read_text().replace('a', 'b'))\""
+        ),
+        format!(
+            "python3 -c \"from pathlib import Path; print(Path('{gitcfg}').name.replace('a', 'b'))\""
+        ),
         format!("python3 -c \"print(open('{gitcfg}', 'r').read().replace('a', 'b'))\""),
         format!("python3 -c \"xs = []; xs.append('{hooks}'); xs.remove('{hooks}'); print(xs)\""),
         format!("python3 -c \"import json; print(json.load(open('{hooks}')))\""),
@@ -2869,6 +2878,7 @@ fn python_data_and_heredocs_are_not_misclassified_as_shell_writes() {
         format!("python3 -c \"open('{hooks}', 'w').write('[]')\""),
         format!("python3 -c \"open('{hooks}', 'w')\""),
         format!("python3 -c \"from pathlib import Path; Path('{hooks}').write_text('[]')\""),
+        format!("python3 -c \"from pathlib import Path; Path('{hooks}').replace('{hooks}.bak')\""),
         format!("python3 - <<'PY'\nopen('{hooks}', 'w').write('[]')\nPY"),
     ] {
         let got = v(&["bash", "-c", &bad]);

@@ -47,7 +47,7 @@ as =git-branch-delete=, and so does every other rule that used to deny.
 =check= then prints =deny= with the same rule and warning, and exits 2.
 =exec= prints the warning and
 =exec: not run because block-on-warning is on=, and does not run the
-command. =capnp= and =check-mail= do not read the line.
+command. =capnp=, =check-mail=, and =check-text= do not read the line.
 Without that line, a warning stays allow.
 A check that fails open is still allow with the setting on: an
 error, or a missing config file. =LJOS_POLICYD_DAEMON= is not read.
