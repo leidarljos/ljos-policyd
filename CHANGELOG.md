@@ -2,6 +2,17 @@
 
 <!-- towncrier release notes start -->
 
+## 0.10.0 (2026-12-18)
+
+### Features
+
+- `ljos-policyd rules` lists each rule with its warning, marking `irreversible` rules that `--user-allow` may lift, with `--json` output support.
+
+### Fixes
+
+- Harden shell policy parsing, context-separation matching, and performance edge cases across argv inspection and text scanning.
+
+
 ## 0.9.0 (2026-12-18)
 
 ### Features

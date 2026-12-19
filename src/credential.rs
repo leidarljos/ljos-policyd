@@ -303,8 +303,10 @@ fn upload_files<'a>(head: &str, args: &[&'a str]) -> Vec<&'a str> {
             "-T",
             "-d",
             "--data",
+            "--data-ascii",
             "--data-binary",
             "--data-urlencode",
+            "--json",
             "-F",
             "--form",
         ]
@@ -340,8 +342,10 @@ fn upload_files<'a>(head: &str, args: &[&'a str]) -> Vec<&'a str> {
             }
             if let Some(v) = a
                 .strip_prefix("--data=")
+                .or_else(|| a.strip_prefix("--data-ascii="))
                 .or_else(|| a.strip_prefix("--data-binary="))
                 .or_else(|| a.strip_prefix("--data-urlencode="))
+                .or_else(|| a.strip_prefix("--json="))
                 .or_else(|| a.strip_prefix("--form="))
                 .or_else(|| a.strip_prefix("-d"))
                 .or_else(|| a.strip_prefix("-F"))

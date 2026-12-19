@@ -91,6 +91,10 @@ fn json_string(text: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            // U+2028 and U+2029 are not controls. Left raw they split the
+            // one-line JSON document the verb prints.
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
             c if c.is_control() => out.push_str(&format!("\\u{:04x}", u32::from(c))),
             c => out.push(c),
         }
@@ -681,6 +685,14 @@ mod tests {
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_string()).collect()
+    }
+
+    #[test]
+    fn rules_json_stays_one_line() {
+        let enc = json_string("a\u{2028}b\"c\\d\n\u{0001}");
+        assert_eq!(enc, "\"a\\u2028b\\\"c\\\\d\\n\\u0001\"");
+        assert!(!enc.contains('\n'));
+        assert!(!enc.contains('\u{2028}'));
     }
 
     #[test]

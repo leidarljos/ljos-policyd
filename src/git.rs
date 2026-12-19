@@ -7,40 +7,170 @@ use super::{
     climbs, disk, harm, host_argv_table_at, open, quoted_body, shell_words, Decision, Scratch,
 };
 
-/// True when any `rm` or `rtrash` on the line deletes recursively with an
-/// operand outside `/tmp` or `/var/tmp`. Flags and redirections are not
-/// operands; every command on the line is judged.
-/// A `git push` that can overwrite or drop history on the remote with no
-/// check: `--force`, a short flag cluster holding `f` (`-fu`), `--mirror`,
-/// or a refspec that starts with `+`. A `--force-with-lease` push is
-/// judged by [`lease_push_guarded`].
-fn force_push(argv: &[String]) -> bool {
-    let Some(at) = argv.iter().position(|a| a == "push") else {
-        return false;
-    };
-    argv[at + 1..].iter().any(|a| {
-        let a = harm::expand_long(a, harm::GIT_PUSH_LONG);
-        let a = a.as_ref();
-        a == "--force"
-            || a == "--mirror"
-            || (a.starts_with('-') && !a.starts_with("--") && a.len() > 1 && a[1..].contains('f'))
-            || (a.starts_with('+') && a.len() > 1)
-    })
-}
-
 /// `git push` options that take the next word as their value.
 const PUSH_VALUED: &[&str] = &["-o", "--push-option", "--receive-pack", "--exec", "--repo"];
 
-/// `--force-with-lease`, bare or with `=REF` or `=REF:SHA`.
-fn lease_flag(a: &str) -> bool {
-    a == "--force-with-lease" || a.starts_with("--force-with-lease=")
+/// What one `git push` argument is, after unique long-option prefixes
+/// (`--force-w`, `--de`, `--dry`) expand and valued options give up their
+/// next word. A value of `-o` is not a flag and not a refspec.
+struct PushSeen<'a> {
+    dry: bool,
+    force: bool,
+    mirror: bool,
+    plus: bool,
+    lease: bool,
+    delete: bool,
+    hits_default: bool,
+    every: bool,
+    words: Vec<&'a str>,
+    named: Vec<Option<String>>,
+}
+
+fn push_rest(argv: &[String]) -> Option<&[String]> {
+    let (sub, rest) = git_subcommand(argv)?;
+    (sub == "push").then_some(rest)
+}
+
+fn see_push(rest: &[String]) -> PushSeen<'_> {
+    let mut seen = PushSeen {
+        dry: false,
+        force: false,
+        mirror: false,
+        plus: false,
+        lease: false,
+        delete: false,
+        hits_default: false,
+        every: false,
+        words: Vec::new(),
+        named: Vec::new(),
+    };
+    let mut i = 0;
+    let mut opts = true;
+    let mut delete_flag = false;
+    while i < rest.len() {
+        let raw = rest[i].as_str();
+        i += 1;
+        if !opts {
+            note_push_word(&mut seen, &mut delete_flag, raw);
+            continue;
+        }
+        if raw == "--" {
+            opts = false;
+            continue;
+        }
+        let (opt_name, eq) = if raw.starts_with("--") {
+            match raw.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (raw, None),
+            }
+        } else {
+            (raw, None)
+        };
+        let expanded = harm::expand_long(opt_name, harm::GIT_PUSH_LONG);
+        let name = expanded.as_ref();
+        if name.starts_with('-') {
+            if name != "-" {
+                note_push_flag(&mut seen, &mut delete_flag, name, eq);
+                if eq.is_none() && PUSH_VALUED.contains(&name) {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        note_push_word(&mut seen, &mut delete_flag, raw);
+    }
+    seen
+}
+
+fn note_push_flag(seen: &mut PushSeen<'_>, delete_flag: &mut bool, name: &str, eq: Option<&str>) {
+    if name == "--dry-run" {
+        seen.dry = true;
+    }
+    if name == "--force-with-lease" {
+        seen.lease = true;
+        if let Some(value) = eq {
+            let branch = value.split_once(':').map_or(value, |(branch, _)| branch);
+            if !branch.is_empty() {
+                seen.named.push(lease_branch(branch));
+            }
+        }
+        return;
+    }
+    if name == "--force" {
+        seen.force = true;
+        return;
+    }
+    if name == "--mirror" {
+        seen.mirror = true;
+        return;
+    }
+    if name == "--delete" {
+        seen.delete = true;
+        *delete_flag = true;
+        return;
+    }
+    if name == "--all" || name == "--branches" {
+        seen.every = true;
+        return;
+    }
+    let Some(cluster) = name
+        .strip_prefix('-')
+        .filter(|c| !c.is_empty() && !c.starts_with('-'))
+    else {
+        return;
+    };
+    if cluster.contains('n') {
+        seen.dry = true;
+    }
+    if cluster.contains('f') {
+        seen.force = true;
+    }
+    if cluster.contains('d') {
+        seen.delete = true;
+        *delete_flag = true;
+    }
+}
+
+fn note_push_word<'a>(seen: &mut PushSeen<'a>, delete_flag: &mut bool, raw: &'a str) {
+    seen.words.push(raw);
+    if raw.starts_with('+') && raw.len() > 1 {
+        seen.plus = true;
+    }
+    if let Some(name) = raw.strip_prefix(':').filter(|n| !n.is_empty()) {
+        seen.delete = true;
+        let name = name.split(':').next().unwrap_or(name);
+        if is_default_branch(name) {
+            seen.hits_default = true;
+        }
+    }
+    if *delete_flag && !raw.starts_with('-') {
+        if is_default_branch(raw) {
+            seen.hits_default = true;
+        }
+        *delete_flag = false;
+    }
+}
+
+/// A `git push` that can overwrite history on the remote: `--force`, a
+/// short cluster holding `f`, `--mirror`, or a refspec that starts with
+/// `+`. Unique prefixes count (`--mir`). The value of `-o` or `--repo`
+/// does not. `--dry-run` (`-n`, `--dry`) does not rewrite. A lease push
+/// is judged by [`lease_push_guarded`]. A word `push` that is not the
+/// subcommand (`git commit -m push --force`, `git stash push`) is not one.
+fn force_push(argv: &[String]) -> bool {
+    let Some(rest) = push_rest(argv) else {
+        return false;
+    };
+    let seen = see_push(rest);
+    !seen.dry && (seen.force || seen.mirror || seen.plus)
 }
 
 fn has_lease_push(argv: &[String]) -> bool {
-    let Some(at) = argv.iter().position(|a| a == "push") else {
+    let Some(rest) = push_rest(argv) else {
         return false;
     };
-    argv[at + 1..].iter().any(|a| lease_flag(a))
+    let seen = see_push(rest);
+    !seen.dry && seen.lease
 }
 
 /// The branch a name means on the remote: `refs/heads/` taken off.
@@ -69,53 +199,23 @@ fn refspec_branch(spec: &str) -> Option<String> {
 /// the options is the remote. A lease push to any other branch is allowed:
 /// the remote refuses it when it holds commits the pusher has not seen.
 fn lease_push_guarded(argv: &[String]) -> bool {
-    let Some(at) = argv.iter().position(|a| a == "push") else {
+    let Some(rest) = push_rest(argv) else {
         return false;
     };
-    let rest = &argv[at + 1..];
-    if !rest.iter().any(|a| lease_flag(a)) {
+    let seen = see_push(rest);
+    if seen.dry || !seen.lease {
         return false;
     }
-    let mut words: Vec<&str> = Vec::new();
-    let mut named: Vec<Option<String>> = Vec::new();
-    let mut every = false;
-    let mut i = 0;
-    while i < rest.len() {
-        let a = rest[i].as_str();
-        i += 1;
-        if a == "--" {
-            words.extend(rest[i..].iter().map(String::as_str));
-            break;
-        }
-        if PUSH_VALUED.contains(&a) {
-            i += 1;
-            continue;
-        }
-        if matches!(a, "--all" | "--branches") {
-            every = true;
-            continue;
-        }
-        if let Some(value) = a.strip_prefix("--force-with-lease=") {
-            let name = value.split_once(':').map_or(value, |(name, _)| name);
-            if !name.is_empty() {
-                named.push(lease_branch(name));
-            }
-            continue;
-        }
-        if !a.starts_with('-') {
-            words.push(a);
-        }
-    }
-    let specs = words.get(1..).unwrap_or(&[]);
-    if every || specs.is_empty() {
+    let specs = seen.words.get(1..).unwrap_or(&[]);
+    if seen.every || specs.is_empty() {
         return true;
     }
-    let remote = words.first().copied().unwrap_or("origin");
+    let remote = seen.words.first().copied().unwrap_or("origin");
     let head = open::remote_head(git_c_dir(argv).as_deref(), remote);
     specs
         .iter()
         .map(|s| refspec_branch(s))
-        .chain(named)
+        .chain(seen.named)
         .any(|branch| match branch {
             Some(b) => push_is_default(&b, head.as_deref()),
             None => true,
@@ -203,11 +303,8 @@ fn git_shell_value(value: &str) -> Option<&'static str> {
 /// A refspec or flag on `git push` that deletes a remote ref: `--delete`,
 /// `-d` in a short cluster, or a refspec with an empty source (`:main`).
 fn push_delete(rest: &[String]) -> bool {
-    rest.iter().any(|a| {
-        a == "--delete"
-            || (a.starts_with('-') && !a.starts_with("--") && a[1..].contains('d'))
-            || (a.starts_with(':') && a.len() > 1)
-    })
+    let seen = see_push(rest);
+    !seen.dry && seen.delete
 }
 
 /// A git call that throws away work no commit holds: a force push, a
@@ -315,25 +412,7 @@ fn push_rewrites_default(argv: &[String]) -> bool {
 
 /// The first push word that names the remote, or `origin`.
 fn push_remote_word(rest: &[String]) -> &str {
-    let mut i = 0;
-    while i < rest.len() {
-        let a = rest[i].as_str();
-        i += 1;
-        if a == "--" {
-            break;
-        }
-        if PUSH_VALUED.contains(&a) || lease_flag(a) {
-            if PUSH_VALUED.contains(&a) {
-                i += 1;
-            }
-            continue;
-        }
-        if a.starts_with('-') {
-            continue;
-        }
-        return a;
-    }
-    "origin"
+    see_push(rest).words.first().copied().unwrap_or("origin")
 }
 
 /// An unnamed push lands on the checkout. A detached checkout is `HEAD`,
@@ -420,26 +499,7 @@ fn refspec_dest_name(spec: &str) -> Option<String> {
 }
 
 fn delete_hits_default(rest: &[String]) -> bool {
-    let mut delete_flag = false;
-    for a in rest {
-        if a == "--delete" || (a.starts_with('-') && !a.starts_with("--") && a[1..].contains('d')) {
-            delete_flag = true;
-            continue;
-        }
-        if let Some(name) = a.strip_prefix(':').filter(|n| !n.is_empty()) {
-            let name = name.split(':').next().unwrap_or(name);
-            if is_default_branch(name) {
-                return true;
-            }
-        }
-        if delete_flag && !a.starts_with('-') {
-            if is_default_branch(a) {
-                return true;
-            }
-            delete_flag = false;
-        }
-    }
-    false
+    see_push(rest).hits_default
 }
 
 /// A path that stays under `/tmp` or `/var/tmp`.

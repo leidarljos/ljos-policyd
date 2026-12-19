@@ -25,11 +25,39 @@ pub(crate) fn script_lines(script: &str, depth: usize) -> Vec<String> {
     out
 }
 
+/// Nested `$(` / quotes this deep are not walked recursively. Past the
+/// cap the opener is one character, so the rest of the line is still
+/// scanned and a stack overflow cannot fail the process open.
+const NEST_CAP: u32 = 64;
+
+thread_local! {
+    static NEST_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+struct NestGuard;
+
+impl Drop for NestGuard {
+    fn drop(&mut self) {
+        NEST_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
 /// The end of the construct that opens at `chars[i]`: just past the
 /// backtick that closes one, or past the `)` that closes the first `(` at
 /// or after `i`. Quotes, escapes and constructs nested inside count; an
 /// unclosed one runs to the end.
 pub(crate) fn nested_end(chars: &[char], i: usize) -> usize {
+    let depth = NEST_DEPTH.with(|d| d.get());
+    if depth >= NEST_CAP {
+        note_cap_label("nesting-unread");
+        return i.saturating_add(1).min(chars.len());
+    }
+    NEST_DEPTH.with(|d| d.set(depth + 1));
+    let _guard = NestGuard;
+    nested_end_walk(chars, i)
+}
+
+fn nested_end_walk(chars: &[char], i: usize) -> usize {
     let _span = phase::enter(phase::NESTED);
     let n = chars.len();
     if chars.get(i) == Some(&'`') {
@@ -106,6 +134,13 @@ enum Paren {
 /// word. A substitution, array or function does. A subshell or a case
 /// pattern does not.
 fn hash_stays_in_word(chars: &[char], close: usize) -> bool {
+    // Each `)#` used to rescan from the start. A long line of them is
+    // quadratic on every hook that reads the script. Past this, `#` stays
+    // in the word, so the rest of the line is still judged.
+    if close > 4_096 {
+        note_cap_label("nesting-unread");
+        return true;
+    }
     let _span = phase::enter(phase::HASH);
     phase::hash_chars(close);
     let n = chars.len();

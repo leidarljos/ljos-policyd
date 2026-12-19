@@ -238,12 +238,33 @@ fn quotes_balanced(script: &str) -> bool {
     let mut i = 0;
     let mut single = false;
     let mut double = false;
+    // `$'...'` is ANSI-C quoting: a backslash escapes the next byte, so
+    // `\'` does not close it. A normal single quote has no escapes. Treating
+    // the two the same leaves a later `'` open and fail-opens a script bash
+    // runs (`echo $'it\'s'; rm -rf /home`).
+    let mut ansi = false;
     while i < bytes.len() {
         let c = bytes[i];
+        if ansi {
+            if c == b'\\' {
+                i = i.saturating_add(2);
+                continue;
+            }
+            if c == b'\'' {
+                ansi = false;
+            }
+            i += 1;
+            continue;
+        }
         if !single && !double && c == b'#' && comment_starts(bytes, i) {
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
+            continue;
+        }
+        if !single && !double && c == b'$' && bytes.get(i + 1) == Some(&b'\'') {
+            ansi = true;
+            i += 2;
             continue;
         }
         if c == b'\\' && !single {
@@ -257,7 +278,7 @@ fn quotes_balanced(script: &str) -> bool {
         }
         i += 1;
     }
-    !single && !double
+    !single && !double && !ansi
 }
 
 /// `#` starts a comment when it begins a word, not inside `foo#bar`.
@@ -1933,6 +1954,20 @@ mod tests {
             "rm -rf /srv/x # don't".to_string(),
         ];
         assert!(!script_unparsed(&comment));
+        // `$'it\'s'` is closed in bash. The escaped quote must not fail-open
+        // the command that follows it.
+        let ansi = [
+            "bash".to_string(),
+            "-c".to_string(),
+            "echo $'it\\'s'; rm -rf /home/u".to_string(),
+        ];
+        assert!(!script_unparsed(&ansi), "ANSI-C quote looked unclosed");
+        let idiom = [
+            "sh".to_string(),
+            "-c".to_string(),
+            "$'\\'' ; rm -rf /home/u".to_string(),
+        ];
+        assert!(!script_unparsed(&idiom), "$'\\'' looked unclosed");
     }
 
     #[test]
