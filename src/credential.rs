@@ -409,6 +409,9 @@ struct PatternSyntax {
     /// Short options whose value is only the rest of the word, as in
     /// `sed -i.bak`.
     short_tail: &'static str,
+    /// Full GNU `getopt_long` option table for unambiguous prefix expansion,
+    /// or empty for programs that only accept exact long option names.
+    long_options: &'static [&'static str],
     /// Long options that take the next word unless written `--opt=value`.
     long_value: &'static [&'static str],
     /// Long options that take two words, as in `jq --arg name value`.
@@ -425,6 +428,56 @@ struct PatternSyntax {
 const GREP: PatternSyntax = PatternSyntax {
     short_value: "ABCDdefm",
     short_tail: "",
+    long_options: &[
+        "--after-context",
+        "--basic-regexp",
+        "--before-context",
+        "--binary",
+        "--binary-files",
+        "--byte-offset",
+        "--color",
+        "--colour",
+        "--context",
+        "--count",
+        "--dereference-recursive",
+        "--devices",
+        "--directories",
+        "--exclude",
+        "--exclude-dir",
+        "--exclude-from",
+        "--extended-regexp",
+        "--file",
+        "--files-with-matches",
+        "--files-without-match",
+        "--fixed-strings",
+        "--group-separator",
+        "--help",
+        "--ignore-case",
+        "--include",
+        "--initial-tab",
+        "--invert-match",
+        "--label",
+        "--line-buffered",
+        "--line-number",
+        "--line-regexp",
+        "--max-count",
+        "--no-filename",
+        "--no-group-separator",
+        "--no-ignore-case",
+        "--no-messages",
+        "--null",
+        "--null-data",
+        "--only-matching",
+        "--perl-regexp",
+        "--quiet",
+        "--recursive",
+        "--regexp",
+        "--silent",
+        "--text",
+        "--version",
+        "--with-filename",
+        "--word-regexp",
+    ],
     long_value: &[
         "--regexp",
         "--file",
@@ -452,6 +505,25 @@ const GREP: PatternSyntax = PatternSyntax {
 const SED: PatternSyntax = PatternSyntax {
     short_value: "efl",
     short_tail: "i",
+    long_options: &[
+        "--binary",
+        "--debug",
+        "--expression",
+        "--file",
+        "--follow-symlinks",
+        "--help",
+        "--in-place",
+        "--line-length",
+        "--null-data",
+        "--posix",
+        "--quiet",
+        "--regexp-extended",
+        "--sandbox",
+        "--separate",
+        "--silent",
+        "--unbuffered",
+        "--version",
+    ],
     long_value: &["--expression", "--file", "--line-length"],
     long_pair: &[],
     short_file: "f",
@@ -463,6 +535,37 @@ const SED: PatternSyntax = PatternSyntax {
 const AWK: PatternSyntax = PatternSyntax {
     short_value: "efvEFilW",
     short_tail: "",
+    long_options: &[
+        "--assign",
+        "--bignum",
+        "--characters-as-bytes",
+        "--copyright",
+        "--csv",
+        "--debug",
+        "--dump-variables",
+        "--exec",
+        "--field-separator",
+        "--file",
+        "--gen-pot",
+        "--help",
+        "--include",
+        "--lint",
+        "--lint-old",
+        "--load",
+        "--non-decimal-data",
+        "--no-optimize",
+        "--optimize",
+        "--posix",
+        "--pretty-print",
+        "--profile",
+        "--re-interval",
+        "--sandbox",
+        "--source",
+        "--trace",
+        "--traditional",
+        "--use-lc-numeric",
+        "--version",
+    ],
     long_value: &[
         "--file",
         "--exec",
@@ -483,6 +586,7 @@ const AWK: PatternSyntax = PatternSyntax {
 const JQ: PatternSyntax = PatternSyntax {
     short_value: "fLIopw",
     short_tail: "",
+    long_options: &[],
     long_value: &[
         "--from-file",
         "--indent",
@@ -514,6 +618,7 @@ fn pattern_reader_sources<'a>(head: &str, args: &[&'a str]) -> Option<Vec<&'a st
     let mut operands: Vec<&'a str> = Vec::new();
     let mut given = false;
     let mut opts = true;
+    let mut skip_redir = false;
     let mut i = 0;
     let next = |i: &mut usize| {
         *i += 1;
@@ -522,7 +627,12 @@ fn pattern_reader_sources<'a>(head: &str, args: &[&'a str]) -> Option<Vec<&'a st
     while i < args.len() {
         let w = args[i];
         i += 1;
-        if is_redirection(w) || (i > 1 && bare_redirection(args[i - 2])) {
+        if skip_redir {
+            skip_redir = false;
+            continue;
+        }
+        if is_redirection(w) {
+            skip_redir = bare_redirection(w);
             continue;
         }
         let bare = w.trim_matches(['"', '\'']);
@@ -535,10 +645,16 @@ fn pattern_reader_sources<'a>(head: &str, args: &[&'a str]) -> Option<Vec<&'a st
             continue;
         }
         if bare.starts_with("--") {
-            let (name, attached) = match bare.split_once('=') {
+            let (raw_name, attached) = match bare.split_once('=') {
                 Some((n, v)) => (n, Some(v)),
                 None => (bare, None),
             };
+            let expanded = if syntax.long_options.is_empty() {
+                std::borrow::Cow::Borrowed(raw_name)
+            } else {
+                super::harm::expand_long(raw_name, syntax.long_options)
+            };
+            let name = expanded.as_ref();
             given |= syntax.long_pattern.contains(&name);
             let value = if syntax.long_pair.contains(&name) {
                 i += 1;
@@ -613,12 +729,18 @@ fn read_sources<'a>(head: &str, args: &[&'a str]) -> Vec<&'a str> {
     }
     let mut out: Vec<&'a str> = Vec::new();
     let mut skip_next = false;
-    for (i, w) in args.iter().copied().enumerate() {
+    let mut skip_redir = false;
+    for w in args.iter().copied() {
         if skip_next {
             skip_next = false;
             continue;
         }
+        if skip_redir {
+            skip_redir = false;
+            continue;
+        }
         if is_redirection(w) {
+            skip_redir = bare_redirection(w);
             continue;
         }
         let takes_value = match head {
@@ -635,7 +757,7 @@ fn read_sources<'a>(head: &str, args: &[&'a str]) -> Vec<&'a str> {
             || w.starts_with("--directory=")
             || w.starts_with("--output=")
             || (head == "dd" && !w.starts_with("if="));
-        if !(write_opt || (i > 0 && is_redirection(args[i - 1]))) {
+        if !write_opt {
             out.push(w);
         }
     }

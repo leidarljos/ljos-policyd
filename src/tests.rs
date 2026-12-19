@@ -3049,6 +3049,23 @@ fn push_flags_follow_the_subcommand() {
     ])
     .contains("git-force-push"));
     assert!(v(&["git", "push", "-on", "--force", "origin", "main"]).contains("git-force-push"));
+    assert!(
+        v(&["git", "push", "-fo", "ci.skip", "origin", "develop"]).starts_with("deny\t"),
+        "short-cluster -fo with push option must still deny develop"
+    );
+    assert!(
+        v(&[
+            "git",
+            "push",
+            "--force-with-lease",
+            "--no-force-with-lease",
+            "--force",
+            "origin",
+            "develop",
+        ])
+        .starts_with("deny\t"),
+        "--force-with-lease must not downgrade --force on develop"
+    );
 }
 
 /// `curl --json` and `--data-ascii` read `@file` the same way `--data` does.

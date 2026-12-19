@@ -513,6 +513,18 @@ fn a_search_pattern_is_not_a_credential_read() {
         "jq -n --rawfile t ~/.netrc '$t'",
         "yq ~/.kube/config",
         "yq e '.users' ~/.kube/config",
+        "awk -F '>' '{print}' ~/.ssh/id_rsa",
+        "jq --arg s '>' '.' ~/.aws/credentials",
+        "grep --group-separator '>' pat ~/.netrc",
+        "grep -e '>' ~/.netrc",
+        "sed -e '>' ~/.netrc",
+        "awk -e '>' ~/.ssh/id_rsa",
+        "grep --reg=x ~/.netrc",
+        "sed --exp=p ~/.netrc",
+        "sed --fi ~/.netrc src/",
+        "gawk --sou='{print}' ~/.netrc",
+        "gawk --fil ~/.netrc src/",
+        "cat >/dev/null ~/.netrc",
     ] {
         let got = verdict(&shell(line));
         assert!(
