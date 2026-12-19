@@ -411,7 +411,12 @@ fn push_rewrites_default(argv: &[String]) -> bool {
         return true;
     }
     let dests = explicit_push_dests(rest);
-    let remote = seen.words.first().copied().unwrap_or("origin");
+    let remote = seen
+        .words
+        .first()
+        .copied()
+        .filter(|w| is_push_remote_word(w))
+        .unwrap_or("origin");
     let head = open::remote_head(git_c_dir(argv).as_deref(), remote);
     if dests.iter().any(|d| {
         let bare = d.strip_prefix("refs/heads/").unwrap_or(d);
@@ -461,11 +466,30 @@ fn git_c_dir(argv: &[String]) -> Option<std::path::PathBuf> {
     None
 }
 
+/// Whether the first positional word of `git push` names a remote (a plain
+/// remote alias, a `scheme://...` URL, or an SCP-like `[user@]host:path`
+/// remote) rather than a refspec (`+main`, `:main`, `HEAD:refs/heads/main`).
+pub(crate) fn is_push_remote_word(word: &str) -> bool {
+    if word.starts_with('+') || word.starts_with(':') {
+        return false;
+    }
+    if !word.contains(':') || word.contains("://") {
+        return true;
+    }
+    let Some((left, right)) = word.split_once(':') else {
+        return false;
+    };
+    !left.is_empty() && !left.contains('/') && (left.contains('@') || right.ends_with(".git"))
+}
+
 fn explicit_push_dests(rest: &[String]) -> Vec<String> {
     let seen = see_push(rest);
-    seen.words
-        .get(1..)
-        .unwrap_or(&[])
+    let specs: &[&str] = if seen.words.first().is_some_and(|w| is_push_remote_word(w)) {
+        &seen.words[1..]
+    } else {
+        seen.words.as_slice()
+    };
+    specs
         .iter()
         .filter_map(|spec| refspec_dest_name(spec))
         .collect()
@@ -511,11 +535,48 @@ mod tests {
         assert!(explicit_push_dests(&args(&["-fo", "ci.skip", "origin"])).is_empty());
         assert!(explicit_push_dests(&args(&["-uo", "ci.skip", "--force", "origin"])).is_empty());
         assert!(explicit_push_dests(&args(&["--force", "git@github.com:org/repo.git"])).is_empty());
+        assert!(explicit_push_dests(&args(&["--force", "git@host:org/repo"])).is_empty());
+        assert!(explicit_push_dests(&args(&["--force", "github.com:org/repo.git"])).is_empty());
         assert!(explicit_push_dests(&args(&["--force", "ssh://host/org/repo.git"])).is_empty());
         assert_eq!(
             explicit_push_dests(&args(&["--force", "git@github.com:org/repo.git", "main"])),
             vec!["main".to_string()]
         );
+        assert_eq!(
+            explicit_push_dests(&args(&["--force", "HEAD:main"])),
+            vec!["main".to_string()]
+        );
+        assert_eq!(
+            explicit_push_dests(&args(&["--force", "HEAD:refs/heads/main"])),
+            vec!["main".to_string()]
+        );
+        assert_eq!(
+            explicit_push_dests(&args(&["--force", ":main"])),
+            vec!["main".to_string()]
+        );
+        assert_eq!(
+            explicit_push_dests(&args(&["--force", "+main"])),
+            vec!["main".to_string()]
+        );
+        assert_eq!(
+            explicit_push_dests(&args(&["--force", "main:main"])),
+            vec!["main".to_string()]
+        );
+        for spec in [
+            "HEAD:main",
+            "HEAD:refs/heads/main",
+            ":main",
+            "+main",
+            "main:main",
+        ] {
+            assert!(
+                matches!(
+                    git_dangerous(&args(&["git", "push", "--force", spec])),
+                    Some(GitHit::Deny("git-force-push"))
+                ),
+                "expected deny for {spec}"
+            );
+        }
         assert_eq!(
             explicit_push_dests(&args(&["-fo", "ci.skip", "origin", "develop"])),
             vec!["develop".to_string()]

@@ -1508,7 +1508,7 @@ fn push_dests(rest: &[String]) -> Vec<String> {
     }
     let specs = if words
         .first()
-        .is_some_and(|w| !w.contains(':') && !w.starts_with('+') && !w.starts_with(':'))
+        .is_some_and(|w| crate::git::is_push_remote_word(w))
     {
         &words[1..]
     } else {
