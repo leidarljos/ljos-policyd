@@ -1518,12 +1518,7 @@ fn push_dests(rest: &[String]) -> Vec<String> {
 }
 
 fn refspec_dest(spec: &str) -> Option<String> {
-    let spec = spec.strip_prefix('+').unwrap_or(spec);
-    let dest = spec.split_once(':').map_or(spec, |(_, dest)| dest);
-    if dest.is_empty() || dest == "HEAD" || dest.contains(['$', '`', '*', '?', '[']) {
-        return None;
-    }
-    Some(dest.trim_start_matches("refs/heads/").to_string())
+    crate::git::refspec_dest_name(spec)
 }
 
 fn head_sha(dir: Option<&Path>) -> Option<String> {

@@ -206,7 +206,7 @@ fn lease_branch(name: &str) -> Option<String> {
 /// else the refspec itself, a leading `+` taken off.
 fn refspec_branch(spec: &str) -> Option<String> {
     let spec = spec.strip_prefix('+').unwrap_or(spec);
-    lease_branch(spec.split_once(':').map_or(spec, |(_, dst)| dst))
+    lease_branch(refspec_colon_dest(spec))
 }
 
 /// A `--force-with-lease` push (any form, with `--force-if-includes` or
@@ -400,7 +400,9 @@ pub(crate) fn git_dangerous(argv: &[String]) -> Option<GitHit> {
 
 /// A force or lease push whose remote side is `main`, `master`, or
 /// `develop`, a mirror, or a push that names no other branch while the
-/// checkout is on a default branch.
+/// checkout is on a default branch. One positional word does not name
+/// another branch (`git push --force host:feature` still follows the
+/// checkout).
 fn push_rewrites_default(argv: &[String]) -> bool {
     let Some(at) = argv.iter().position(|a| a == "push") else {
         return false;
@@ -424,7 +426,7 @@ fn push_rewrites_default(argv: &[String]) -> bool {
     }) {
         return true;
     }
-    dests.is_empty() && unnamed_is_default(git_c_dir(argv))
+    (dests.is_empty() || seen.words.len() <= 1) && unnamed_is_default(git_c_dir(argv))
 }
 
 /// An unnamed push lands on the checkout. A detached checkout is `HEAD`,
@@ -467,19 +469,72 @@ fn git_c_dir(argv: &[String]) -> Option<std::path::PathBuf> {
 }
 
 /// Whether the first positional word of `git push` names a remote (a plain
-/// remote alias, a `scheme://...` URL, or an SCP-like `[user@]host:path`
-/// remote) rather than a refspec (`+main`, `:main`, `HEAD:refs/heads/main`).
+/// remote alias, a `scheme://...` URL, an SCP-like `[user@]host:path`
+/// remote, or a local path whose colon belongs to the path) rather than a
+/// refspec (`+main`, `:main`, `HEAD:refs/heads/main`, `HEAD^{/http://x}:main`).
 pub(crate) fn is_push_remote_word(word: &str) -> bool {
     if word.starts_with('+') || word.starts_with(':') {
         return false;
     }
-    if !word.contains(':') || word.contains("://") {
+    if !word.contains(':') {
         return true;
+    }
+    // A `://` inside a revision (`HEAD^{/http://x}:main`) is not a scheme URL.
+    if let Some((scheme, _)) = word.split_once("://") {
+        return scheme_is_remote_url(scheme);
     }
     let Some((left, right)) = word.split_once(':') else {
         return false;
     };
-    !left.is_empty() && !left.contains('/') && (left.contains('@') || right.ends_with(".git"))
+    if refspec_lhs(left) {
+        return false;
+    }
+    if local_colon_path(left) {
+        return true;
+    }
+    if left.contains('/') {
+        return false;
+    }
+    if left.contains('@') {
+        return scp_with_user(left, right);
+    }
+    bare_scp(left, right)
+}
+
+fn scheme_is_remote_url(scheme: &str) -> bool {
+    !scheme.is_empty()
+        && scheme.as_bytes()[0].is_ascii_alphabetic()
+        && scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+fn refspec_lhs(left: &str) -> bool {
+    left.is_empty()
+        || left == "@"
+        || left == "HEAD"
+        || left.contains(['{', '}', '^', '~'])
+        || left.starts_with("refs/")
+}
+
+fn local_colon_path(left: &str) -> bool {
+    left.starts_with('/') || left.starts_with("./") || left.starts_with("../")
+}
+
+fn scp_with_user(left: &str, right: &str) -> bool {
+    left.split_once('@')
+        .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty() && !host.contains('@'))
+        && !right.is_empty()
+}
+
+fn bare_scp(left: &str, right: &str) -> bool {
+    !right.is_empty()
+        && (left.contains('.')
+            || right.ends_with(".git")
+            || right.ends_with(".git/")
+            || right.starts_with("~/")
+            || right.starts_with('/')
+            || (right.contains('/') && !right.starts_with("refs/")))
 }
 
 fn explicit_push_dests(rest: &[String]) -> Vec<String> {
@@ -495,13 +550,30 @@ fn explicit_push_dests(rest: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn refspec_dest_name(spec: &str) -> Option<String> {
+/// Branch a push refspec writes, with a leading `refs/heads/` removed.
+/// `None` when the destination is empty, `HEAD`, or still a shell glob.
+pub(crate) fn refspec_dest_name(spec: &str) -> Option<String> {
     let spec = spec.strip_prefix('+').unwrap_or(spec);
-    let dest = spec.split_once(':').map_or(spec, |(_, dest)| dest);
+    let dest = refspec_colon_dest(spec);
     if dest.is_empty() || dest == "HEAD" || dest.contains(['$', '`', '*', '?', '[']) {
         return None;
     }
     Some(dest.trim_start_matches("refs/heads/").to_string())
+}
+
+/// The refspec destination. A colon inside `{...}` belongs to the source
+/// revision (`HEAD^{/http://x}:main`), not to the `src:dst` split.
+fn refspec_colon_dest(spec: &str) -> &str {
+    let mut depth = 0u32;
+    for (i, b) in spec.bytes().enumerate() {
+        match b {
+            b'{' => depth = depth.saturating_add(1),
+            b'}' if depth > 0 => depth -= 1,
+            b':' if depth == 0 => return &spec[i + 1..],
+            _ => {}
+        }
+    }
+    spec
 }
 
 fn delete_hits_default(rest: &[String]) -> bool {
@@ -524,7 +596,9 @@ pub(crate) fn under_tmp(p: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{explicit_push_dests, git_dangerous, GitHit};
+    use super::{
+        explicit_push_dests, git_dangerous, is_push_remote_word, push_rewrites_default, GitHit,
+    };
 
     fn args(xs: &[&str]) -> Vec<String> {
         xs.iter().map(|s| (*s).to_string()).collect()
@@ -619,5 +693,113 @@ mod tests {
             ])),
             Some(GitHit::Deny("git-force-push"))
         ));
+    }
+
+    #[test]
+    fn scp_remotes_are_not_refspecs_and_revision_lhs_is() {
+        for remote in [
+            "github.com:org/repo",
+            "github.com:org/repo.git/",
+            "host:~/repo",
+            "/tmp/foo:bar",
+            "./foo:bar",
+            "../foo:bar",
+        ] {
+            assert!(
+                explicit_push_dests(&args(&["--force", remote])).is_empty(),
+                "{remote}"
+            );
+        }
+        for spec in [
+            "@:main",
+            "@:refs/heads/main",
+            "@{u}:main",
+            "HEAD@{0}:main",
+            "HEAD@{1}:refs/heads/main",
+            "HEAD^{/http://x}:main",
+        ] {
+            assert_eq!(
+                explicit_push_dests(&args(&["--force", spec])),
+                vec!["main".to_string()],
+                "{spec}"
+            );
+            assert!(
+                matches!(
+                    git_dangerous(&args(&["git", "push", "--force", spec])),
+                    Some(GitHit::Deny("git-force-push"))
+                ),
+                "{spec}"
+            );
+        }
+        for word in [
+            "@:main",
+            "@{u}:main",
+            "HEAD@{0}:main",
+            "HEAD^{/http://x}:main",
+            "user@:main",
+            "@host:main",
+            "foo/bar:main",
+        ] {
+            assert!(!is_push_remote_word(word), "{word}");
+        }
+        for word in [
+            "github.com:org/repo",
+            "github.com:org/repo.git/",
+            "host:~/repo",
+            "/tmp/foo:bar",
+            "git@github.com:org/repo.git",
+            "ssh://host/org/repo.git",
+            "./foo:bar",
+            "../foo:bar",
+        ] {
+            assert!(is_push_remote_word(word), "{word}");
+        }
+    }
+
+    #[test]
+    fn one_positional_force_push_on_main_rewrites_the_default() {
+        let dir = std::env::temp_dir().join(format!("policyd-push-remote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "Test User")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test User")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .unwrap();
+            assert!(status.success(), "{args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "empty"]);
+        let checkout = dir.to_str().unwrap();
+        for spec in ["github.com:org/repo", "host:feature"] {
+            let argv = args(&["git", "-C", checkout, "push", "--force", spec]);
+            assert!(push_rewrites_default(&argv), "{spec}");
+            assert!(
+                matches!(git_dangerous(&argv), Some(GitHit::Deny("git-force-push"))),
+                "{spec}"
+            );
+        }
+        let feature = args(&[
+            "git",
+            "-C",
+            checkout,
+            "push",
+            "--force",
+            "git@github.com:org/repo.git",
+            "feature",
+        ]);
+        assert!(!push_rewrites_default(&feature));
+        assert!(matches!(
+            git_dangerous(&feature),
+            Some(GitHit::Warn("git-force-push"))
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
