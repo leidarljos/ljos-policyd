@@ -346,15 +346,11 @@ fn git_hit(token: &'static str) -> GitHit {
 }
 
 pub(crate) fn git_dangerous(argv: &[String]) -> Option<GitHit> {
-    if has_lease_push(argv) {
-        return Some(if lease_push_guarded(argv) {
-            GitHit::Deny("git-force-push")
-        } else {
-            GitHit::Warn("git-force-push")
-        });
-    }
-    if force_push(argv) {
-        return Some(if push_rewrites_default(argv) {
+    let force = force_push(argv);
+    let lease = has_lease_push(argv);
+    if force || lease {
+        let deny = (force && push_rewrites_default(argv)) || (lease && lease_push_guarded(argv));
+        return Some(if deny {
             GitHit::Deny("git-force-push")
         } else {
             GitHit::Warn("git-force-push")
@@ -473,33 +469,15 @@ fn git_c_dir(argv: &[String]) -> Option<std::path::PathBuf> {
 }
 
 fn explicit_push_dests(rest: &[String]) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut i = 0;
-    while i < rest.len() {
-        let raw = rest[i].as_str();
-        let expanded = harm::expand_long(raw, harm::GIT_PUSH_LONG);
-        let a = expanded.as_ref();
-        i += 1;
-        if a == "--" {
-            words.extend(rest[i..].iter().cloned());
-            break;
-        }
-        if PUSH_VALUED.contains(&a) {
-            i += 1;
-            continue;
-        }
-        if a.starts_with('-') {
-            continue;
-        }
-        words.push(raw.to_string());
-    }
-    let specs: &[String] = if words
+    let seen = see_push(rest);
+    let specs: &[&str] = if seen
+        .words
         .first()
         .is_some_and(|w| !w.contains(':') && !w.starts_with('+') && !w.starts_with(':'))
     {
-        &words[1..]
+        &seen.words[1..]
     } else {
-        words.as_slice()
+        seen.words.as_slice()
     };
     specs
         .iter()
@@ -532,4 +510,61 @@ pub(crate) fn under_tmp(p: &str) -> bool {
     }
     let disk = disk::on_disk(std::path::Path::new(p));
     disk.starts_with("/tmp") || disk.starts_with("/var/tmp")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{explicit_push_dests, git_dangerous, GitHit};
+
+    fn args(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn short_cluster_push_option_value_is_not_a_refspec_destination() {
+        assert!(explicit_push_dests(&args(&["-fo", "ci.skip", "origin"])).is_empty());
+        assert!(explicit_push_dests(&args(&["-uo", "ci.skip", "--force", "origin"])).is_empty());
+        assert_eq!(
+            explicit_push_dests(&args(&["-fo", "ci.skip", "origin", "develop"])),
+            vec!["develop".to_string()]
+        );
+    }
+
+    #[test]
+    fn force_with_lease_never_downgrades_force_push_on_develop_or_vice_versa() {
+        assert!(matches!(
+            git_dangerous(&args(&[
+                "git",
+                "push",
+                "--force-with-lease",
+                "--force",
+                "origin",
+                "develop",
+            ])),
+            Some(GitHit::Deny("git-force-push"))
+        ));
+        assert!(matches!(
+            git_dangerous(&args(&[
+                "git",
+                "push",
+                "--force-with-lease",
+                "--no-force-with-lease",
+                "--force",
+                "origin",
+                "develop",
+            ])),
+            Some(GitHit::Deny("git-force-push"))
+        ));
+        assert!(matches!(
+            git_dangerous(&args(&[
+                "git",
+                "push",
+                "--force-with-lease=main:abc123",
+                "-f",
+                "origin",
+                "feature",
+            ])),
+            Some(GitHit::Deny("git-force-push"))
+        ));
+    }
 }
