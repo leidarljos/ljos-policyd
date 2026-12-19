@@ -11,6 +11,10 @@
 ### Fixes
 
 - Harden shell policy parsing, context-separation matching, and performance edge cases across argv inspection and text scanning.
+- A force push denies when the remote side is `main`, `master`, `develop`, or the remote HEAD, including when `--force-with-lease` is also set. A lease push to another named branch still warns.
+- One positional word on `git push --force` is the remote, so `git push --force host:feature` follows the checkout. An SCP-like remote (`git@host:org/repo.git`, `host:~/repo`, `github.com:org/repo`) is not a refspec. A colon inside `{...}` stays in the source revision, so `HEAD^{/http://x}:main` writes `main`.
+- The push-site destination list uses those same remote and refspec rules.
+- A `push` word that is not the subcommand does not hide `git push`. `git -C` of a directory named `push`, then `push --force origin`, denies when that checkout is `main`.
 
 
 ## 0.9.0 (2026-12-18)

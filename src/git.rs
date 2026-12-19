@@ -404,10 +404,9 @@ pub(crate) fn git_dangerous(argv: &[String]) -> Option<GitHit> {
 /// another branch (`git push --force host:feature` still follows the
 /// checkout).
 fn push_rewrites_default(argv: &[String]) -> bool {
-    let Some(at) = argv.iter().position(|a| a == "push") else {
+    let Some(rest) = push_rest(argv) else {
         return false;
     };
-    let rest = &argv[at + 1..];
     let seen = see_push(rest);
     if seen.mirror || seen.every {
         return true;
@@ -801,5 +800,53 @@ mod tests {
             Some(GitHit::Warn("git-force-push"))
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn force_push_origin_on_main_in_directory_named_push_denies() {
+        let parent =
+            std::env::temp_dir().join(format!("policyd-push-basename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&parent);
+        let dir = parent.join("push");
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "Test User")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test User")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .unwrap();
+            assert!(status.success(), "{args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "empty"]);
+        let checkout = dir.to_str().unwrap();
+        let argv = args(&["git", "-C", checkout, "push", "--force", "origin"]);
+        assert!(
+            matches!(git_dangerous(&argv), Some(GitHit::Deny("git-force-push"))),
+            "{argv:?}"
+        );
+        // The earlier word `push` is not the subcommand. `position` used to
+        // slice from it and treat `origin` as a branch, so this warned.
+        let buried = args(&[
+            "git",
+            "-C",
+            checkout,
+            "--namespace",
+            "push",
+            "push",
+            "--force",
+            "origin",
+        ]);
+        assert!(
+            matches!(git_dangerous(&buried), Some(GitHit::Deny("git-force-push"))),
+            "{buried:?}"
+        );
+        let _ = std::fs::remove_dir_all(&parent);
     }
 }
