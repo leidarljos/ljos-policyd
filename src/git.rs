@@ -70,8 +70,8 @@ fn see_push(rest: &[String]) -> PushSeen<'_> {
         let name = expanded.as_ref();
         if name.starts_with('-') {
             if name != "-" {
-                note_push_flag(&mut seen, &mut delete_flag, name, eq);
-                if eq.is_none() && PUSH_VALUED.contains(&name) {
+                let takes_next = note_push_flag(&mut seen, &mut delete_flag, name, eq);
+                if takes_next || (eq.is_none() && PUSH_VALUED.contains(&name)) {
                     i += 1;
                 }
             }
@@ -82,9 +82,23 @@ fn see_push(rest: &[String]) -> PushSeen<'_> {
     seen
 }
 
-fn note_push_flag(seen: &mut PushSeen<'_>, delete_flag: &mut bool, name: &str, eq: Option<&str>) {
+/// Record one `git push` flag. Returns true when a short cluster ends with
+/// `-o` so the next argv word is consumed as its push-option value.
+fn note_push_flag(
+    seen: &mut PushSeen<'_>,
+    delete_flag: &mut bool,
+    name: &str,
+    eq: Option<&str>,
+) -> bool {
     if name == "--dry-run" {
-        seen.dry = true;
+        if eq.is_none() {
+            seen.dry = true;
+        }
+        return false;
+    }
+    if name == "--no-dry-run" {
+        seen.dry = false;
+        return false;
     }
     if name == "--force-with-lease" {
         seen.lease = true;
@@ -94,41 +108,45 @@ fn note_push_flag(seen: &mut PushSeen<'_>, delete_flag: &mut bool, name: &str, e
                 seen.named.push(lease_branch(branch));
             }
         }
-        return;
+        return false;
     }
     if name == "--force" {
         seen.force = true;
-        return;
+        return false;
     }
     if name == "--mirror" {
         seen.mirror = true;
-        return;
+        return false;
     }
     if name == "--delete" {
         seen.delete = true;
         *delete_flag = true;
-        return;
+        return false;
     }
     if name == "--all" || name == "--branches" {
         seen.every = true;
-        return;
+        return false;
     }
     let Some(cluster) = name
         .strip_prefix('-')
         .filter(|c| !c.is_empty() && !c.starts_with('-'))
     else {
-        return;
+        return false;
     };
-    if cluster.contains('n') {
-        seen.dry = true;
+    let mut chars = cluster.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            'o' => return chars.peek().is_none(),
+            'n' => seen.dry = true,
+            'f' => seen.force = true,
+            'd' => {
+                seen.delete = true;
+                *delete_flag = true;
+            }
+            _ => {}
+        }
     }
-    if cluster.contains('f') {
-        seen.force = true;
-    }
-    if cluster.contains('d') {
-        seen.delete = true;
-        *delete_flag = true;
-    }
+    false
 }
 
 fn note_push_word<'a>(seen: &mut PushSeen<'a>, delete_flag: &mut bool, raw: &'a str) {

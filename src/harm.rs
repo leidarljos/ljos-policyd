@@ -24,6 +24,7 @@ pub(crate) const RM_LONG: &[&str] = &[
 pub(crate) const GIT_PUSH_LONG: &[&str] = &[
     "--all",
     "--atomic",
+    "--branches",
     "--delete",
     "--dry-run",
     "--exec",
@@ -32,6 +33,7 @@ pub(crate) const GIT_PUSH_LONG: &[&str] = &[
     "--force-if-includes",
     "--force-with-lease",
     "--mirror",
+    "--no-dry-run",
     "--no-force-with-lease",
     "--no-thin",
     "--no-verify",

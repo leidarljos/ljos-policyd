@@ -3018,6 +3018,37 @@ fn push_flags_follow_the_subcommand() {
     );
     assert_eq!(v(&["git", "log", "--follow", "-f"]), "allow");
     assert!(v(&["git", "push", "--force", "origin", "main"]).contains("git-force-push"));
+    assert!(v(&[
+        "git",
+        "push",
+        "--dry-run",
+        "--no-dry-run",
+        "--force",
+        "origin",
+        "main"
+    ])
+    .contains("git-force-push"));
+    assert!(v(&[
+        "git",
+        "push",
+        "-n",
+        "--no-dry-run",
+        "--force",
+        "origin",
+        "main"
+    ])
+    .contains("git-force-push"));
+    assert!(v(&[
+        "git",
+        "push",
+        "--dry-run",
+        "--no-d",
+        "--force",
+        "origin",
+        "main"
+    ])
+    .contains("git-force-push"));
+    assert!(v(&["git", "push", "-on", "--force", "origin", "main"]).contains("git-force-push"));
 }
 
 /// `curl --json` and `--data-ascii` read `@file` the same way `--data` does.
