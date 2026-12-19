@@ -3049,23 +3049,40 @@ fn push_flags_follow_the_subcommand() {
     ])
     .contains("git-force-push"));
     assert!(v(&["git", "push", "-on", "--force", "origin", "main"]).contains("git-force-push"));
-    assert!(
-        v(&["git", "push", "-fo", "ci.skip", "origin", "develop"]).starts_with("deny\t"),
+    let closed_ctx = open::Context {
+        person_tty: Some(false),
+        ..open::Context::default()
+    };
+    let fo_dev: Vec<String> = ["git", "push", "-fo", "ci.skip", "origin", "develop"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let fo_checked = check_with_logged(&fo_dev, &closed_ctx, false);
+    assert_eq!(
+        fo_checked.decision,
+        Decision::Deny,
         "short-cluster -fo with push option must still deny develop"
     );
-    assert!(
-        v(&[
-            "git",
-            "push",
-            "--force-with-lease",
-            "--no-force-with-lease",
-            "--force",
-            "origin",
-            "develop",
-        ])
-        .starts_with("deny\t"),
+    assert_eq!(fo_checked.token, "git-force-push");
+    let lease_force_dev: Vec<String> = [
+        "git",
+        "push",
+        "--force-with-lease",
+        "--no-force-with-lease",
+        "--force",
+        "origin",
+        "develop",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let lf_checked = check_with_logged(&lease_force_dev, &closed_ctx, false);
+    assert_eq!(
+        lf_checked.decision,
+        Decision::Deny,
         "--force-with-lease must not downgrade --force on develop"
     );
+    assert_eq!(lf_checked.token, "git-force-push");
 }
 
 /// `curl --json` and `--data-ascii` read `@file` the same way `--data` does.

@@ -524,7 +524,13 @@ fn a_search_pattern_is_not_a_credential_read() {
         "sed --fi ~/.netrc src/",
         "gawk --sou='{print}' ~/.netrc",
         "gawk --fil ~/.netrc src/",
+        "gawk --lo ~/.netrc",
+        "gawk --load ~/.netrc ~/.ssh/id_rsa",
         "cat >/dev/null ~/.netrc",
+        "cat '>' ~/.netrc",
+        "grep '>' ~/.netrc",
+        "grep -- '>' ~/.netrc",
+        "yq ~/.kube/config > /tmp/out",
     ] {
         let got = verdict(&shell(line));
         assert!(

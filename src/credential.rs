@@ -576,8 +576,8 @@ const AWK: PatternSyntax = PatternSyntax {
         "--load",
     ],
     long_pair: &[],
-    short_file: "fEi",
-    long_file: &["--file", "--exec", "--include"],
+    short_file: "fEil",
+    long_file: &["--file", "--exec", "--include", "--load"],
     short_pattern: "efE",
     long_pattern: &["--source", "--file", "--exec"],
 };
@@ -618,7 +618,6 @@ fn pattern_reader_sources<'a>(head: &str, args: &[&'a str]) -> Option<Vec<&'a st
     let mut operands: Vec<&'a str> = Vec::new();
     let mut given = false;
     let mut opts = true;
-    let mut skip_redir = false;
     let mut i = 0;
     let next = |i: &mut usize| {
         *i += 1;
@@ -627,14 +626,6 @@ fn pattern_reader_sources<'a>(head: &str, args: &[&'a str]) -> Option<Vec<&'a st
     while i < args.len() {
         let w = args[i];
         i += 1;
-        if skip_redir {
-            skip_redir = false;
-            continue;
-        }
-        if is_redirection(w) {
-            skip_redir = bare_redirection(w);
-            continue;
-        }
         let bare = w.trim_matches(['"', '\'']);
         if !opts || bare == "-" || !bare.starts_with('-') {
             operands.push(w);
@@ -699,9 +690,10 @@ fn pattern_reader_sources<'a>(head: &str, args: &[&'a str]) -> Option<Vec<&'a st
         if head == "yq" && operands.first().is_some_and(subcommand) {
             operands.remove(0);
         }
+        let pre_redir_len = operands.iter().take_while(|w| !is_redirection(w)).count();
         let lone_file = head == "yq"
-            && operands.len() == 1
-            && operands.iter().any(|w| {
+            && pre_redir_len == 1
+            && operands.first().is_some_and(|w| {
                 let w = w.trim_matches(['"', '\'']);
                 w.contains('/') || std::path::Path::new(w).exists()
             });
@@ -713,14 +705,6 @@ fn pattern_reader_sources<'a>(head: &str, args: &[&'a str]) -> Option<Vec<&'a st
     Some(reads)
 }
 
-/// A redirection with its target in the next word, such as `>` or `2>`.
-fn bare_redirection(w: &str) -> bool {
-    is_redirection(w)
-        && redirection_body(w)
-            .trim_start_matches(['<', '>', '&', '|'])
-            .is_empty()
-}
-
 /// The words of a [`FILE_READERS`] call that name what it reads. The
 /// place a copy, an archive or `dd` writes to is left to the write checks.
 fn read_sources<'a>(head: &str, args: &[&'a str]) -> Vec<&'a str> {
@@ -729,18 +713,12 @@ fn read_sources<'a>(head: &str, args: &[&'a str]) -> Vec<&'a str> {
     }
     let mut out: Vec<&'a str> = Vec::new();
     let mut skip_next = false;
-    let mut skip_redir = false;
     for w in args.iter().copied() {
         if skip_next {
             skip_next = false;
             continue;
         }
-        if skip_redir {
-            skip_redir = false;
-            continue;
-        }
         if is_redirection(w) {
-            skip_redir = bare_redirection(w);
             continue;
         }
         let takes_value = match head {

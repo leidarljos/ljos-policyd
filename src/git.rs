@@ -406,14 +406,12 @@ fn push_rewrites_default(argv: &[String]) -> bool {
         return false;
     };
     let rest = &argv[at + 1..];
-    if rest
-        .iter()
-        .any(|a| harm::expand_long(a, harm::GIT_PUSH_LONG).as_ref() == "--mirror")
-    {
+    let seen = see_push(rest);
+    if seen.mirror || seen.every {
         return true;
     }
     let dests = explicit_push_dests(rest);
-    let remote = push_remote_word(rest);
+    let remote = seen.words.first().copied().unwrap_or("origin");
     let head = open::remote_head(git_c_dir(argv).as_deref(), remote);
     if dests.iter().any(|d| {
         let bare = d.strip_prefix("refs/heads/").unwrap_or(d);
@@ -422,11 +420,6 @@ fn push_rewrites_default(argv: &[String]) -> bool {
         return true;
     }
     dests.is_empty() && unnamed_is_default(git_c_dir(argv))
-}
-
-/// The first push word that names the remote, or `origin`.
-fn push_remote_word(rest: &[String]) -> &str {
-    see_push(rest).words.first().copied().unwrap_or("origin")
 }
 
 /// An unnamed push lands on the checkout. A detached checkout is `HEAD`,
@@ -470,16 +463,9 @@ fn git_c_dir(argv: &[String]) -> Option<std::path::PathBuf> {
 
 fn explicit_push_dests(rest: &[String]) -> Vec<String> {
     let seen = see_push(rest);
-    let specs: &[&str] = if seen
-        .words
-        .first()
-        .is_some_and(|w| !w.contains(':') && !w.starts_with('+') && !w.starts_with(':'))
-    {
-        &seen.words[1..]
-    } else {
-        seen.words.as_slice()
-    };
-    specs
+    seen.words
+        .get(1..)
+        .unwrap_or(&[])
         .iter()
         .filter_map(|spec| refspec_dest_name(spec))
         .collect()
@@ -524,6 +510,12 @@ mod tests {
     fn short_cluster_push_option_value_is_not_a_refspec_destination() {
         assert!(explicit_push_dests(&args(&["-fo", "ci.skip", "origin"])).is_empty());
         assert!(explicit_push_dests(&args(&["-uo", "ci.skip", "--force", "origin"])).is_empty());
+        assert!(explicit_push_dests(&args(&["--force", "git@github.com:org/repo.git"])).is_empty());
+        assert!(explicit_push_dests(&args(&["--force", "ssh://host/org/repo.git"])).is_empty());
+        assert_eq!(
+            explicit_push_dests(&args(&["--force", "git@github.com:org/repo.git", "main"])),
+            vec!["main".to_string()]
+        );
         assert_eq!(
             explicit_push_dests(&args(&["-fo", "ci.skip", "origin", "develop"])),
             vec!["develop".to_string()]
