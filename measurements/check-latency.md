@@ -16,7 +16,7 @@ Reproduce with:
 
 Machine: Intel(R) Xeon(R) Processor (family 6 model 207), 8 cores, Linux 6.12 with a 250 Hz tick.
 Code: commit 367ba3927158716ad613cc2876dd4f90d696839d, built with rustc 1.99.1.
-phronesis: commit 7d115de79407a54e0be5050f95107cfa08fe6277, the one CI links, built with gcc 13.3.
+phronesis: commit 7d115de79407a54e0be5050f95107cfa08fe6277 (0.2.9), built with gcc 13.3.
 
 ## phronesis linked, idle
 
