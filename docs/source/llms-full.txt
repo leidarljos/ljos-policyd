@@ -5,7 +5,7 @@ Source repository: https://github.com/leidarljos/ljos-policyd
 
 ## Summary
 
-Argv policy daemon enforcing Janet allow/deny rules on command execution.
+Checks the words of a command against fixed rules and prints allow, with the rule and one warning when one matches.
 
 ## Key Pages
 
@@ -47,7 +47,7 @@ ljos-policyd 0.10.0 (phronesis)
 
 A check that hits an internal error, a parse failure, an unknown input, a missing config, no arguments, or an unknown verb prints `allow` and a `fail-open` reason.
 It does not stop the command on that failure.
-When `LJOS_POLICYD_DAEMON` is `host:port` and nothing accepts, the connect returns inside the connect timeout and this table's line is the answer.
+`LJOS_POLICYD_DAEMON` is not read. The table in this process is the answer.
 
 The table names `rm-rf-outside-tmp`, `find-delete`, `find-exec-rm`, `rsync-delete-outside`, `git-force-push` of a remote default branch (`main`, `master`, or the remote HEAD in the checkout), `git-push-delete` of `main`, `master`, or `develop`, `reads-credential` except a `wc` count of a secrets path and that count with `head -c` of at most 4 bytes of the same path, and `curl-pipe-shell` (a download piped into `sh`, `bash`, or `zsh`).
 A file written by `cat`, `tee`, `printf`, or `git commit -F` is data, including a `<(...)` body.

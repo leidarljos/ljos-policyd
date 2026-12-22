@@ -1,6 +1,6 @@
 # ljos-policyd
 
-> Argv policy daemon enforcing Janet allow/deny rules on command execution.
+> Checks the words of a command against fixed rules and prints allow, with the rule and one warning when one matches.
 
 Repository: https://github.com/leidarljos/ljos-policyd
 Documentation: https://leidarljos.github.io/ljos-policyd/
