@@ -1,6 +1,8 @@
 //! A hit that used to stop the command is allow, with the rule and one warning.
 //! `LJOS_POLICYD_DAEMON` is not read, so a set address does not hold the answer.
 
+use std::io::ErrorKind;
+use std::net::TcpListener;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -85,4 +87,41 @@ fn a_missing_daemon_is_not_waited_out() {
         elapsed < cap,
         "waited {elapsed:?}; a table check finishes under {cap:?}"
     );
+}
+
+#[test]
+fn a_live_daemon_is_not_contacted() {
+    // A connect to a port that accepts returns at once, so the time bound
+    // above does not see one. The listener does: a connection stays in its
+    // queue after policyd exits.
+    let daemon = TcpListener::bind("127.0.0.1:0").expect("bind");
+    daemon.set_nonblocking(true).expect("set nonblocking");
+    let address = daemon.local_addr().expect("local address").to_string();
+    let verbs: [&[&str]; 6] = [
+        &["check", "--", "true"],
+        &["exec", "--", "true"],
+        &["explain", "--", "true"],
+        &["capnp", "--", "true"],
+        &["check-text"],
+        &["check-mail", "--config", "/dev/null"],
+    ];
+    for verb in verbs {
+        let unset = Command::new(bin())
+            .args(verb)
+            .env_remove("LJOS_POLICYD_DAEMON")
+            .output()
+            .expect("run policyd");
+        let set = Command::new(bin())
+            .args(verb)
+            .env("LJOS_POLICYD_DAEMON", &address)
+            .output()
+            .expect("run policyd");
+        assert!(set.status.success(), "{verb:?}: {set:?}");
+        assert_eq!(set, unset, "{verb:?}");
+        let contact = daemon.accept();
+        assert!(
+            matches!(&contact, Err(e) if e.kind() == ErrorKind::WouldBlock),
+            "{verb:?} connected: {contact:?}"
+        );
+    }
 }
