@@ -272,26 +272,28 @@ pub(crate) fn quote_aware_words(script: &str) -> Vec<String> {
 /// inside a word with no space in it (`url|sh`), for a caller that split the
 /// line on whitespace. `||` is not a pipe.
 pub(crate) fn stages(argv: &[String]) -> Vec<Vec<String>> {
-    let mut out = vec![Vec::new()];
+    let mut out = Vec::new();
+    let mut stage = Vec::new();
     for t in argv {
         if t == "|" {
-            out.push(Vec::new());
+            out.push(std::mem::take(&mut stage));
             continue;
         }
         if t.contains('|') && !t.contains("||") && !t.chars().any(char::is_whitespace) {
             let mut parts = t.split('|').peekable();
             while let Some(part) = parts.next() {
                 if !part.is_empty() {
-                    out.last_mut().expect("one stage").push(part.to_string());
+                    stage.push(part.to_string());
                 }
                 if parts.peek().is_some() {
-                    out.push(Vec::new());
+                    out.push(std::mem::take(&mut stage));
                 }
             }
             continue;
         }
-        out.last_mut().expect("one stage").push(t.clone());
+        stage.push(t.clone());
     }
+    out.push(stage);
     out.retain(|s| !s.is_empty());
     out
 }
@@ -300,10 +302,11 @@ pub(crate) fn stages(argv: &[String]) -> Vec<Vec<String>> {
 /// and after a word that ends in `;`. The `|` words stay, so each piece is
 /// one pipeline.
 pub(crate) fn pipelines_of(argv: &[String]) -> Vec<Vec<String>> {
-    let mut out = vec![Vec::new()];
+    let mut out = Vec::new();
+    let mut pipeline = Vec::new();
     for a in argv {
         if matches!(a.as_str(), ";" | "&&" | "||" | "&") {
-            out.push(Vec::new());
+            out.push(std::mem::take(&mut pipeline));
             continue;
         }
         let closes = a.ends_with(';');
@@ -313,12 +316,13 @@ pub(crate) fn pipelines_of(argv: &[String]) -> Vec<Vec<String>> {
             a.as_str()
         };
         if !tok.is_empty() {
-            out.last_mut().expect("one pipeline").push(tok.to_string());
+            pipeline.push(tok.to_string());
         }
         if closes {
-            out.push(Vec::new());
+            out.push(std::mem::take(&mut pipeline));
         }
     }
+    out.push(pipeline);
     out.retain(|p| !p.is_empty());
     out
 }
@@ -333,23 +337,23 @@ pub(crate) fn commands(argv: &[String]) -> Vec<Vec<&str>> {
 /// [`commands`], each with the separator that ends it: `;`, `&&`, `||`,
 /// `|`, `&`, or nothing at the end of the line.
 pub(crate) fn ended_commands(argv: &[String]) -> Vec<(Vec<&str>, &str)> {
-    let mut out: Vec<(Vec<&str>, &str)> = vec![(Vec::new(), "")];
+    let mut out = Vec::new();
+    let mut command = Vec::new();
     for a in argv.iter().map(String::as_str) {
         if matches!(a, ";" | "&&" | "||" | "|" | "&") {
-            out.last_mut().expect("one command").1 = a;
-            out.push((Vec::new(), ""));
+            out.push((std::mem::take(&mut command), a));
             continue;
         }
         let closes = a.ends_with(';');
         let tok = a.trim_end_matches(';');
         if !tok.is_empty() {
-            out.last_mut().expect("one command").0.push(tok);
+            command.push(tok);
         }
         if closes {
-            out.last_mut().expect("one command").1 = ";";
-            out.push((Vec::new(), ""));
+            out.push((std::mem::take(&mut command), ";"));
         }
     }
+    out.push((command, ""));
     out.retain(|(c, _)| !c.is_empty());
     out
 }
@@ -411,22 +415,22 @@ pub(crate) fn command_after_keywords<'a>(words: &'a [&'a str]) -> &'a [&'a str] 
 /// [`ended_commands`], each as the indexes of its words in `argv`.
 #[cfg(has_phronesis)]
 pub(crate) fn ended_indices(argv: &[String]) -> Vec<(Vec<usize>, &str)> {
-    let mut out: Vec<(Vec<usize>, &str)> = vec![(Vec::new(), "")];
+    let mut out = Vec::new();
+    let mut command = Vec::new();
     for (i, a) in argv.iter().enumerate() {
         if matches!(a.as_str(), ";" | "&&" | "||" | "|" | "&") {
-            out.last_mut().expect("one command").1 = a.as_str();
-            out.push((Vec::new(), ""));
+            out.push((std::mem::take(&mut command), a.as_str()));
             continue;
         }
         let closes = a.ends_with(';');
         if !a.trim_end_matches(';').is_empty() {
-            out.last_mut().expect("one command").0.push(i);
+            command.push(i);
         }
         if closes {
-            out.last_mut().expect("one command").1 = ";";
-            out.push((Vec::new(), ""));
+            out.push((std::mem::take(&mut command), ";"));
         }
     }
+    out.push((command, ""));
     out.retain(|(c, _)| !c.is_empty());
     out
 }
