@@ -25,7 +25,7 @@ name = "check_latency"
 harness = false
 
 [dependencies]
-capnp = "0.27"
+capnp = "0.28"
 icu_casemap = "=2.4.0"
 icu_locale_core = "=2.4.0"
 icu_properties = "=2.4.0"
