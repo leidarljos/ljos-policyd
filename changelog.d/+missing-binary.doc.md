@@ -1,0 +1,1 @@
+The README and the docs say what ljos does when the binary is missing: the command runs. `POLICYD_REQUIRED=1` makes the missing binary a failing row of `ljos doctor`. The pages said that it refuses every command.

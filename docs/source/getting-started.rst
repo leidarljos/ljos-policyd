@@ -56,7 +56,7 @@ matches ``find-delete`` and, with this name, deletes nothing.
 
 ``ljos policy`` prints the line, then this verdict if the binary
 answered, then any pack rule that matches. ``POLICYD_BIN`` names a
-binary that is not on ``PATH``. ``POLICYD_REQUIRED=1`` is the seat's
-fail-closed switch: the binary is not running, and the seat refuses
-the command until it is installed. This binary does not read that
+binary that is not on ``PATH``. Without the binary the command runs.
+``POLICYD_REQUIRED=1`` makes the missing binary a failing row of
+``ljos doctor`` and stops no command. This binary does not read that
 variable.

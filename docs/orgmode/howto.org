@@ -76,10 +76,10 @@ read =POLICYD_BIN=.
 
 * A missing binary
 
-Without =POLICYD_REQUIRED=1=, a missing binary is reported and the
-line still runs. With it, the seat refuses every command until the
-binary is installed. The switch belongs to the seat. This process
-is not the one that prints that refusal.
+=ljos doctor= reports a missing binary, and the line still runs.
+=POLICYD_REQUIRED=1= makes that report a failure and stops no
+command. The switch belongs to the seat. This binary does not read
+it.
 
 * Write pack rules beside the TCB
 

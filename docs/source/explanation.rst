@@ -17,9 +17,8 @@ not stop the command unless the file ``--config`` names contains
 boundary. Saltzer and
 Schroeder would deny when the case is uncertain
 (`Saltzer and Schroeder, 1975 <https://doi.org/10.1109/PROC.1975.9939>`__).
-This table does not. The fail-closed switch is
-``POLICYD_REQUIRED=1``, and it covers a missing binary. That switch
-belongs to the seat, not to a verdict of this table.
+This table does not. The seat does not either: a command runs when
+this binary is missing.
 
 The first match is the warning
 ==============================
@@ -46,9 +45,8 @@ A missing binary leaves the line open
 
 A seat without the binary still sits. Doctor names the row. The
 hook and ``ljos policy`` print the line and any pack rule. Setting
-``POLICYD_REQUIRED=1`` is the fail-closed seat: then a missing binary
-is the seat's refusal. This binary is not running, so it prints
-nothing. That switch belongs to the operator.
+``POLICYD_REQUIRED=1`` makes the doctor row a failure, and the line
+still runs. That switch belongs to the operator.
 
 A check is the argv verdict
 ===========================

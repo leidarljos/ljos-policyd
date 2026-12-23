@@ -494,8 +494,9 @@ unless `block-on-warning true` is in the `--config` file.
 `ljos policy -- ARGV` prints the combined answer for one command.
 
 If the binary is not on `PATH` (or at `POLICYD_BIN`), ljos treats its
-absence as no opinion, unless `POLICYD_REQUIRED=1`, which refuses every
-command until it is installed.
+absence as no opinion and the command runs. `POLICYD_REQUIRED=1` makes
+the missing binary a failing row of `ljos doctor` and stops no command.
+Both variables are read by ljos and not by this binary.
 
 ## Authors
 
