@@ -48,7 +48,7 @@ version parentheses. A source build without the library prints ``host table``.
    $ ljos-policyd nonesuch
    allow   fail-open   unknown verb
    $ ljos-policyd version
-   ljos-policyd 0.10.0 (host table)
+   ljos-policyd 0.10.1 (host table)
    $ ljos-policyd check -- git status
    allow
    $ ljos-policyd check -- sudo id

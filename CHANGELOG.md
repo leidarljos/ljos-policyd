@@ -2,6 +2,19 @@
 
 <!-- towncrier release notes start -->
 
+## 0.10.1 (2026-12-23)
+
+### Documentation
+
+- The README and the docs say what ljos does when the binary is missing: the command runs. `POLICYD_REQUIRED=1` makes the missing binary a failing row of `ljos doctor`. The pages said that it refuses every command.
+- `llms.txt`, `llms-full.txt` and the page metadata no longer describe a daemon.
+  Each call is one process, and `LJOS_POLICYD_DAEMON` is not read.
+
+### Miscellaneous
+
+- Release binaries link phronesis 0.4.0. Its pack reads push flags after `git push` alone, takes the word after `-o` as the value of that flag, and does not judge a dry run. `git commit -m push --force`, `git push -o -f origin main`, `git push -o :main origin feature` and `git push --dry-run --force origin main` are allowed without a warning, as the table already does. The warnings for a setuid mode, a recursive `chmod` or `chown`, and `git reflog expire` give the rule name without a sentence after it.
+
+
 ## 0.10.0 (2026-12-18)
 
 ### Features
