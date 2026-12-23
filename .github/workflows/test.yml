@@ -60,7 +60,7 @@ jobs:
     env:
       # The commit the release links, so a test and a release build sit on
       # the same phronesis.
-      PHRONESIS_REF: d49565de0b4f70fd3c31e8676e3ecdb84d08b595 # v0.3.3
+      PHRONESIS_REF: 7d308e2d4019e0f5b083ab3d2ff7f09dc3886553 # v0.4.0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1

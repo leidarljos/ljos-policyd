@@ -22,7 +22,8 @@ env:
   # v0.2.5 matches a vendor secret prefix only at a token boundary.
   # v0.2.7 reads `git restore --staged .`, `-S` included, as an unstage.
   # v0.3.3 reads push flags after `git push` alone, and not in a dry run.
-  PHRONESIS_REF: ${{ inputs.phronesis_ref || 'd49565de0b4f70fd3c31e8676e3ecdb84d08b595' }} # v0.3.3
+  # v0.4.0 holds the whole default law in the seat pack.
+  PHRONESIS_REF: ${{ inputs.phronesis_ref || '7d308e2d4019e0f5b083ab3d2ff7f09dc3886553' }} # v0.4.0
 
 jobs:
   build:
