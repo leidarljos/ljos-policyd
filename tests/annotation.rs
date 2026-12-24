@@ -1,6 +1,8 @@
 //! A hit that used to stop the command is allow, with the rule and one warning.
 //! `LJOS_POLICYD_DAEMON` is not read, so a set address does not hold the answer.
 
+mod support;
+
 use std::io::ErrorKind;
 use std::net::TcpListener;
 use std::process::Command;
@@ -43,7 +45,7 @@ fn a_check_under_tmux_names_a_person() {
     // A shell under the name tmux is a parent the walk names. The `exit`
     // after the check keeps bash from exec'ing policyd in its own place.
     let tmux = dir.join("tmux");
-    std::fs::copy(bash, &tmux).unwrap();
+    support::copy_shell(&bash, &tmux);
     let out = Command::new(&tmux)
         .args([
             "-c",

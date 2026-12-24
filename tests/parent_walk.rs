@@ -1,6 +1,8 @@
 //! The parent walk has no step cap. It ends at a terminal, sshd or tmux,
 //! at init, at a parent it cannot read, or at a pid it has read before.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -25,7 +27,7 @@ fn chain(names: &[&str], dir: &Path) -> Vec<PathBuf> {
     for name in names {
         let copy = dir.join(name);
         if !copy.exists() {
-            std::fs::copy(&bash, &copy).unwrap();
+            support::copy_shell(&bash, &copy);
         }
         // `exit $?` keeps bash from exec'ing the next level in its own place.
         argv.extend([copy, "-c".into(), "\"$@\"; exit $?".into(), name.into()]);
