@@ -824,10 +824,8 @@ pub(crate) fn tree_outside(
             continue;
         };
         match base_of(head) {
-            "mv" => {
-                if mv_dest(&cmd).is_some_and(|d| outside_tree(d, work)) {
-                    return Some("mv-tree-outside");
-                }
+            "mv" if mv_dest(&cmd).is_some_and(|d| outside_tree(d, work)) => {
+                return Some("mv-tree-outside");
             }
             "rsync"
                 if rsync_deletes(&cmd)
