@@ -219,7 +219,8 @@ Files that run later
 
 ``persistence-tamper`` is a write of a file that something else runs later:
 ``authorized_keys``, a cron table, a systemd unit, ``/etc/ld.so.preload`` or a hook in
-``.git/hooks``. ``crontab`` with a file, ``-e`` or ``-r`` is one, and ``crontab -l`` is not.
+``.git/hooks``. ``crontab`` with a file, ``-e`` or ``-r`` is one, and ``crontab -l`` is not. An
+inline Python program counts when it writes such a file by a path it spells.
 
 ``seat-guard-path`` is a write of a file that a seat relies on: the hook files of a
 runner (``~/.cursor/hooks.json``, ``~/.claude/settings.json``), the configuration of ljos
@@ -323,7 +324,15 @@ What the table does not read
 - The standard input of a shell. ``bash`` with no script and ``sh -s`` print ``allow``. A
   ``sh -c`` script and a here-document inside it are judged.
 - Data. What ``cat``, ``tee``, ``printf`` or ``git commit -F`` writes into a file is text,
-  whatever it says.
+  whatever it says. So are a patch for ``apply_patch``, ``patch``, ``git apply`` or
+  ``git am``, the body of a ``gh`` or ``glab`` request, and a quoted argument that begins
+  like a redirection. The files that an ``apply_patch`` text names count as written. A
+  here-document whose delimiter has no quotes is still searched for a download handed
+  to a shell and for a ``/dev/tcp`` socket.
+- The text a Python program holds. A string, a docstring or a comment that spells a
+  command is data when the program runs nothing it says and no other command of the
+  line can. A program that calls ``exec`` or imports a module of the project keeps the
+  warning, and so does a line that goes on to ``pytest`` or to a script.
 - Modes and logs. The table has no rule for a setuid mode, a recursive ``chmod`` or
   ``chown``, ``git reflog expire`` or ``find -fprint``.
 

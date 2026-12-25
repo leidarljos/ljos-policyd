@@ -32,6 +32,8 @@ python3 scripts/check_workflow_pins.py
 | `seat-guard-path`, and the files a command writes | `src/guard.rs`, `src/writes.rs` |
 | `reverse-shell`, `container-escape`, `persistence-tamper` | `src/agentic.rs` |
 | `unicode-*`, `terminal-escape-injection` | `src/unicode.rs` |
+| What is text and no command: here-documents, patches, quoted operators | `src/heredoc.rs`, `src/text.rs` |
+| What a Python program runs, and the text it only holds | `src/python.rs` |
 | The pack of phronesis | `src/seat.rs` |
 | `check-mail` | `src/mail.rs`, `src/envelope.rs` |
 | `check-text` | `src/context_sep.rs` |
