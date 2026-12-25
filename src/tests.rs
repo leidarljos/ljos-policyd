@@ -2946,6 +2946,7 @@ fn a_quoted_redirect_operator_is_text() {
         format!("rg '>{home}/.config/ljos/config.toml' docs"),
         "timeout 60 bash -lc \"rg '>/etc/cron.d/' docs\"".to_string(),
         "gh pr create --body-file - <<'EOF'\n> the job in /etc/cron.d/x\nEOF".to_string(),
+        "notes add - <<'EOF'\nrm -rf /srv/x\n./run.sh\n> /etc/cron.d/x\nEOF".to_string(),
     ] {
         assert_eq!(v(&["bash", "-c", &ok]), "allow", "{ok}");
     }
@@ -3015,6 +3016,8 @@ fn a_quoted_operator_that_is_read_again_still_writes() {
         "tmux send-keys -t 0 '> /etc/cron.d/x' Enter",
         "python3 -c 'import os,sys; os.system(sys.argv[1])' '> /etc/cron.d/x'",
         "make -f - <<'EOF'\nall:\n\t> /etc/cron.d/x\nEOF",
+        "notes add - <<'EOF'\n./run.sh\nEOF\n./run.sh '> /etc/cron.d/x'",
+        "notes add - <<'EOF'\n./run.sh\nEOF\necho '> /etc/cron.d/x' | ./run.sh",
     ] {
         let got = v(&["bash", "-c", bad]);
         assert!(

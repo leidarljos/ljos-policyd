@@ -4,9 +4,9 @@
 use super::{
     base_of, braced, git_subcommand, heredoc_at, heredoc_end, heredoc_substitutions, is_assignment,
     is_redirection, nested_end, operator_word, program_word, quoted_operator, redirection_body,
-    shell_script, shell_words, spelled, starts_comment, stdin_interpreter, stdin_runner,
-    unwrap_wrappers, without_redirections, word_may_name_shell, HEREDOC_RAW, MAX_DEPTH, RUNNERS,
-    SHELLS, WRAPPERS,
+    remember_text, shell_script, shell_words, spelled, starts_comment, stdin_interpreter,
+    stdin_runner, unwrap_wrappers, without_redirections, word_may_name_shell, HEREDOC_RAW,
+    MAX_DEPTH, RUNNERS, SHELLS, WRAPPERS,
 };
 
 /// Whether the commands on the line that opened a here-document only
@@ -560,6 +560,7 @@ pub(crate) fn take_heredoc_bodies(
                     words.push(line.to_string());
                     words.push(";".to_string());
                 }
+                remember_text(&words, &delim);
                 words
             } else {
                 shell_words(&body)

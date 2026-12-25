@@ -12,10 +12,22 @@ thread_local! {
     /// text again, once a rule has asked. No line outside a check.
     static LINE: std::cell::RefCell<(Vec<String>, Option<bool>)> =
         const { std::cell::RefCell::new((Vec::new(), None)) };
+    /// The here-documents of the line that only text reads, each as the
+    /// words the splitter made of it, up to and with its delimiter.
+    static TEXTS: std::cell::RefCell<std::collections::HashSet<Vec<String>>> =
+        std::cell::RefCell::default();
 }
 
 pub(crate) fn remember_line(argv: &[String]) {
     LINE.with(|s| *s.borrow_mut() = (argv.to_vec(), None));
+    TEXTS.with(|s| s.borrow_mut().clear());
+}
+
+/// Record the words of a here-document that only text reads.
+pub(crate) fn remember_text(words: &[String], delim: &str) {
+    let mut words = words.to_vec();
+    words.push(delim.to_string());
+    TEXTS.with(|s| s.borrow_mut().insert(words));
 }
 
 pub(crate) fn forget_line() {
@@ -98,7 +110,9 @@ fn line_rereads() -> bool {
 }
 
 fn rereads(argv: &[String], depth: usize) -> bool {
-    if commands(argv).iter().any(|cmd| command_rereads(cmd)) {
+    let cmds = commands(argv);
+    let text = text_lines(&cmds);
+    if (cmds.iter().zip(text)).any(|(cmd, text)| !text && command_rereads(cmd)) {
         return true;
     }
     let mut inner = inner_commands(argv)
@@ -109,6 +123,27 @@ fn rereads(argv: &[String], depth: usize) -> bool {
         return inner.next().is_some();
     }
     inner.any(|inner| rereads(&inner, depth + 1))
+}
+
+/// Which of `cmds` are lines of a here-document that only text reads. The
+/// splitter leaves each line as a word of its own, which no shell runs.
+fn text_lines(cmds: &[Vec<&str>]) -> Vec<bool> {
+    let mut text = vec![false; cmds.len()];
+    TEXTS.with(|s| {
+        for body in s.borrow().iter() {
+            let lines = commands(body);
+            let mut at = 0;
+            while at + lines.len() <= cmds.len() {
+                if cmds[at..at + lines.len()] == lines[..] {
+                    text[at..at + lines.len()].fill(true);
+                    at += lines.len();
+                } else {
+                    at += 1;
+                }
+            }
+        }
+    });
+    text
 }
 
 /// Whether `cmd` may run text it is given or reads: a shell with no `-c`
