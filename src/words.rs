@@ -361,9 +361,9 @@ impl Operators {
 /// backslash escapes the next character outside single quotes, a
 /// backslash and the newline after it drop out, a `#` that starts a word
 /// comments out the rest of its line, and `;`, `&&`, `||`, `|` and `&`
-/// stand as words of their own, with `|&` as `|`. The `&` of a redirection (`2>&1`, `<&3`,
-/// `&>log`) stays in its word. A double-quoted `$name` or `${name}` keeps
-/// its quotes so a later split can tell `"$x"` from `$x`.
+/// stand as words of their own, with `|&` as `|`. The `&` of a redirection
+/// (`2>&1`, `<&3`, `&>log`) stays in its word. A double-quoted `$name` or
+/// `${name}` keeps its quotes so a later split can tell `"$x"` from `$x`.
 pub(crate) fn shell_words(script: &str) -> Vec<String> {
     let _span = phase::enter(phase::SHELL_WORDS);
     let chars: Vec<char> = script.chars().collect();
