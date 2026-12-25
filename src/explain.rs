@@ -5,9 +5,8 @@
 
 use crate::agentic::scan_agentic;
 use crate::open::{self, Context, Token};
-use crate::policy_capnp::Decision;
 use crate::unicode::scan_unicode;
-use crate::{check_with_logged, verdict_line, BACKEND};
+use crate::{check_with_logged, verdict_line, Checked, BACKEND};
 
 /// One diagnostic stage evaluated during `explain_argv`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,103 +82,119 @@ pub fn explain_argv(argv: &[String], ctx: &Context) -> ExplainTrace {
 
     let checked = check_with_logged(argv, ctx, false);
     let verdict_line = verdict_line(argv, &checked);
-
-    let mut by_person = false;
-    let (decision, rule_id, category, rationale, remediation) =
-        if let Some(hit) = verdict_line.strip_prefix("allow\twarn\t") {
-            let (tok, msg) = hit.split_once('\t').unwrap_or((hit, ""));
-            let token = Token::read(tok);
-            by_person = token.by_person;
-            let rule = token.rule.to_string();
-            let cat = categorize_rule(&rule);
-            let rem = remediation_for(&rule).to_string();
-            stages.push(StageTrace {
-                stage: "argv-law",
-                outcome: "warn",
-                rule_id: Some(rule.clone()),
-                detail: msg.to_string(),
-            });
-            ("warn", rule, cat, msg.to_string(), rem)
-        } else if let Some(rest) = verdict_line.strip_prefix("allow\trewrite\t") {
-            stages.push(StageTrace {
-                stage: "argv-law",
-                outcome: "rewrite",
-                rule_id: Some("rewrite".into()),
-                detail: format!("rewritten to: {rest}"),
-            });
-            (
-                "rewrite",
-                "rewrite".into(),
-                "hygiene",
-                format!("command rewritten to safer equivalent: {rest}"),
-                "use the rewritten command directly".into(),
-            )
-        } else if let Some(rest) = verdict_line.strip_prefix("allow\tfail-open\t") {
-            stages.push(StageTrace {
-                stage: "argv-law",
-                outcome: "fail-open",
-                rule_id: Some("fail-open".into()),
-                detail: rest.to_string(),
-            });
-            (
-                "fail-open",
-                "fail-open".into(),
-                "runtime",
-                format!("fail-open triggered: {rest}"),
-                "verify policy configuration and parser inputs".into(),
-            )
-        } else if checked.decision == Decision::Deny || checked.decision == Decision::Prompt {
-            let token = Token::read(&checked.token);
-            by_person = token.by_person;
-            let rule = token.rule.to_string();
-            let cat = categorize_rule(&rule);
-            let msg = open::allow_annotation(checked.token.as_ref());
-            let rationale = msg
-                .splitn(4, '\t')
-                .nth(3)
-                .unwrap_or(checked.token.as_ref())
-                .to_string();
-            stages.push(StageTrace {
-                stage: "argv-law",
-                outcome: "deny",
-                rule_id: Some(rule.clone()),
-                detail: rationale.clone(),
-            });
-            (
-                "deny",
-                rule.clone(),
-                cat,
-                rationale,
-                remediation_for(&rule).to_string(),
-            )
-        } else {
-            stages.push(StageTrace {
-                stage: "argv-law",
-                outcome: "allow",
-                rule_id: None,
-                detail: "no host table or policy rule tripped".into(),
-            });
-            (
-                "allow",
-                "allow".into(),
-                "clean",
-                "command complies with argv law".into(),
-                "none".into(),
-            )
-        };
-
+    let law = Law::read(&checked, &verdict_line);
+    stages.push(StageTrace {
+        stage: "argv-law",
+        outcome: law.decision,
+        rule_id: (law.decision != "allow").then(|| law.rule.clone()),
+        detail: law.said,
+    });
     ExplainTrace {
         argv: argv.to_vec(),
         backend: BACKEND,
-        decision,
+        decision: law.decision,
         verdict_line,
-        rule_id,
-        by_person,
-        category,
+        rule_id: law.rule,
+        by_person: law.by_person,
+        category: law.category,
         owasp_ref,
-        rationale,
-        remediation,
+        rationale: law.rationale,
+        remediation: law.remediation.into(),
         stages,
+    }
+}
+
+/// What the one judgment of a command comes to.
+struct Law {
+    decision: &'static str,
+    rule: String,
+    by_person: bool,
+    category: &'static str,
+    rationale: String,
+    remediation: &'static str,
+    /// What the `argv-law` stage says.
+    said: String,
+}
+
+impl Law {
+    /// The kind and the rest are fields of the printed line. A rule the
+    /// person wrote prints a plain `allow`, so that one is read off the
+    /// token.
+    fn read(checked: &Checked, verdict_line: &str) -> Self {
+        let mut fields = verdict_line.splitn(3, '\t').skip(1);
+        let kind = fields.next().unwrap_or("allow");
+        let rest = fields.next().unwrap_or("");
+        let (what, by_person) = open::by_person(rest);
+        match kind {
+            "warn" => {
+                let (token, sentence) = rest.split_once('\t').unwrap_or((rest, ""));
+                let token = Token::read(token);
+                Self {
+                    decision: "warn",
+                    rule: token.rule.into(),
+                    by_person: token.by_person,
+                    category: categorize_rule(token.rule),
+                    rationale: sentence.into(),
+                    remediation: remediation_for(token.rule),
+                    said: sentence.into(),
+                }
+            }
+            "rewrite" => Self {
+                rationale: format!("command rewritten to safer equivalent: {rest}"),
+                remediation: "use the rewritten command directly",
+                ..Self::of("rewrite", "hygiene", format!("rewritten to: {rest}"))
+            },
+            "fail-open" => Self {
+                by_person,
+                rationale: format!("fail-open triggered: {what}"),
+                remediation: "verify policy configuration and parser inputs",
+                ..Self::of("fail-open", "runtime", what.into())
+            },
+            "user-rule" => Self {
+                by_person,
+                ..Self::of(
+                    "user-rule",
+                    "override",
+                    format!("a pattern of yours covers the match: {what}"),
+                )
+            },
+            "consent" => Self {
+                by_person,
+                ..Self::of(
+                    "consent",
+                    "override",
+                    format!("a consent record covers the match: {what}"),
+                )
+            },
+            _ => match checked.token.strip_prefix("person-allow ") {
+                Some(id) => Self::of(
+                    "person-allow",
+                    "override",
+                    format!("your own rule {id} allows the command, and no other rule was asked"),
+                ),
+                None => Self {
+                    rationale: "command complies with argv law".into(),
+                    ..Self::of(
+                        "allow",
+                        "clean",
+                        "no host table or policy rule tripped".into(),
+                    )
+                },
+            },
+        }
+    }
+
+    /// A judgment that names no rule of the list, only its own `kind`.
+    fn of(kind: &'static str, category: &'static str, said: String) -> Self {
+        Self {
+            decision: kind,
+            rule: kind.into(),
+            by_person: false,
+            category,
+            rationale: said.clone(),
+            remediation: "none",
+            said,
+        }
     }
 }
 
@@ -298,10 +313,10 @@ impl ExplainTrace {
     /// OASIS SARIF 2.1.0 JSON report for CI / security pipeline ingestion.
     #[must_use]
     pub fn render_sarif(&self) -> String {
-        let level = match self.decision {
-            "deny" => "error",
-            "warn" => "warning",
-            _ => "note",
+        let level = if self.decision == "warn" {
+            "warning"
+        } else {
+            "note"
         };
         let cmd_joined = self.argv.join(" ");
         let (rules_json, results_json) = if self.decision == "allow" {
@@ -426,6 +441,85 @@ mod tests {
             crate::set_thread_deny_log(None);
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn at_a_terminal() -> Context {
+        Context {
+            person_tty: Some(true),
+            ..Context::default()
+        }
+    }
+
+    /// The report names `kind` and `what` stands behind it, in every part
+    /// that names a rule.
+    fn assert_lifted(trace: &ExplainTrace, kind: &str, what: &str) {
+        assert_eq!(trace.decision, kind);
+        assert_eq!(trace.rule_id, kind);
+        assert!(trace.rationale.ends_with(what), "{}", trace.rationale);
+        let law = trace.stages.last().unwrap();
+        assert_eq!((law.stage, law.outcome), ("argv-law", kind));
+        assert_eq!(law.rule_id.as_deref(), Some(kind));
+        assert!(law.detail.ends_with(what), "{}", law.detail);
+        let result = format!("\"results\":[{{\"ruleId\":\"{kind}\",\"level\":\"note\"");
+        let sarif = trace.render_sarif();
+        assert!(sarif.contains(&result), "{sarif}");
+    }
+
+    #[test]
+    fn explain_names_what_lets_a_command_through() {
+        let seat = Seat::new("lifted");
+        let ctx = Context {
+            user_allow: s(&["rm -rf /srv/x"]),
+            ..at_a_terminal()
+        };
+        let trace = explain_argv(&s(&["rm", "-rf", "/srv/x"]), &ctx);
+        assert_lifted(&trace, "user-rule", ": rm -rf /srv/x");
+        assert!(trace.render_text().contains("\nancestry: person\n"));
+
+        let consent = seat.0.join("consent.json");
+        let exp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 3600;
+        std::fs::write(
+            &consent,
+            format!(
+                "{{\"repo\":\"https://example.test/a.git\",\"ref\":\"main\",\"action\":\"git-force-push\",\"exp\":{exp}}}"
+            ),
+        )
+        .unwrap();
+        let mut mode = std::fs::metadata(&consent).unwrap().permissions();
+        mode.set_readonly(true);
+        std::fs::set_permissions(&consent, mode).unwrap();
+        let ctx = Context {
+            consent_file: Some(consent),
+            ..at_a_terminal()
+        };
+        let push = s(&[
+            "git",
+            "push",
+            "--force",
+            "https://example.test/a.git",
+            "HEAD:refs/heads/main",
+        ]);
+        let trace = explain_argv(&push, &ctx);
+        assert_lifted(&trace, "consent", ": git-force-push");
+        assert!(trace.render_json().contains("\"ancestry\":\"person\""));
+
+        std::fs::write(
+            seat.0.join("rules.json"),
+            r#"[{"id": "p1", "pattern": "git push --force origin main", "verdict": "allow", "basis": "person"}]"#,
+        )
+        .unwrap();
+        let push = s(&["git", "push", "--force", "origin", "main"]);
+        let trace = explain_argv(&push, &at_a_terminal());
+        assert_eq!(trace.verdict_line, "allow");
+        assert_lifted(
+            &trace,
+            "person-allow",
+            "rule p1 allows the command, and no other rule was asked",
+        );
     }
 
     #[test]

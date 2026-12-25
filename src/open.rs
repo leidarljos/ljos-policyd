@@ -403,11 +403,16 @@ pub(crate) struct Token<'a> {
     pub(crate) by_person: bool,
 }
 
+/// `token` without [`BY_PERSON`], and whether it ended in that.
+pub(crate) fn by_person(token: &str) -> (&str, bool) {
+    token
+        .strip_suffix(BY_PERSON)
+        .map_or((token, false), |body| (body, true))
+}
+
 impl<'a> Token<'a> {
     pub(crate) fn read(token: &'a str) -> Self {
-        let (body, by_person) = token
-            .strip_suffix(BY_PERSON)
-            .map_or((token, false), |body| (body, true));
+        let (body, by_person) = by_person(token);
         let (rule, detail) = body.split_once(": ").unwrap_or((body, ""));
         Self {
             rule: rule.trim(),

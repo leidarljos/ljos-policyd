@@ -108,6 +108,10 @@ stage argv-law: warn (privileged container or host-namespace escape in argv: doc
 =remediation= and =stages=. =reference= names a public catalogue entry when the rule has
 one. =--sarif= prints a SARIF 2.1.0 report for a code-scanning service.
 
+When your own word let the command through, =decision= and =rule_id= say which one it was:
+=user-rule= for a pattern, =consent= for a consent record and =person-allow= for a rule in
+your file. =rationale= then names the pattern, the hit that was lifted, or your rule.
+
 * Rules
 
 =irreversible= in the second column marks the rules whose hits go to the deny log and can

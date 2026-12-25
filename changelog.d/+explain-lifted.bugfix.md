@@ -1,0 +1,1 @@
+`explain` names what let a command through: `user-rule` for a `--user-allow` pattern, `consent` for a consent record and `person-allow` for a rule in your own file. It said that no rule had matched, left out the `ancestry`, and gave a SARIF report without a result.
