@@ -577,9 +577,10 @@ pub(crate) fn shell_words(script: &str) -> Vec<String> {
 }
 
 /// Record a finished word, and a here-document it opens. `<<WORD` names
-/// the delimiter. `<<` and `<<-` alone take the next word as the name.
-/// `quoted` is whether the word had a quote or a backslash in it. A `<<`
-/// that stood in quotes opens nothing: the next line is a command.
+/// the delimiter. `<<` and `<<-` alone take the next word as the name, and
+/// `<<''`, which keeps its quotes, ends at an empty line. `quoted` is
+/// whether the word had a quote or a backslash in it. A `<<` that stood in
+/// quotes opens nothing: the next line is a command.
 fn finish_word(
     w: String,
     quoted: bool,
@@ -590,19 +591,24 @@ fn finish_word(
 ) {
     let bare = operators.leading(&w);
     operator_word(&w, bare == 0);
-    let w = closed_word(w);
+    let mut w = closed_word(w);
     let doc = match want_delim.take() {
         Some(tabs) => Some((heredoc_name(&w), tabs)),
         None => heredoc_operator(&w).filter(|_| bare >= 2),
     };
     match doc {
-        Some((delim, tabs)) if delim.is_empty() => *want_delim = Some(tabs),
-        Some((delim, tabs)) => pending.push_back(OpenHeredoc {
-            delim,
-            tabs,
-            quoted,
-            at: out.len(),
-        }),
+        Some((delim, tabs)) if delim.is_empty() && !quoted => *want_delim = Some(tabs),
+        Some((delim, tabs)) => {
+            if delim.is_empty() {
+                w.push_str("''");
+            }
+            pending.push_back(OpenHeredoc {
+                delim,
+                tabs,
+                quoted,
+                at: out.len(),
+            });
+        }
         None => {}
     }
     out.push(w);

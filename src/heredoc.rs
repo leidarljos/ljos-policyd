@@ -419,9 +419,10 @@ pub(crate) fn sftp_batch_lines(body: &str) -> String {
 }
 
 /// The delimiter `<<` / `<<-` names, and whether a leading tab is
-/// stripped (`<<-`). An empty name is the next word. A quoted `'<<EOF'`
-/// opens no here-document, whoever reads that argument later: the lines
-/// after it are commands of this shell.
+/// stripped (`<<-`). A bare operator has an empty name, and the next word
+/// is the delimiter. A quoted `'<<EOF'` opens no here-document, whoever
+/// reads that argument later: the lines after it are commands of this
+/// shell.
 pub(crate) fn heredoc_operator(w: &str) -> Option<(String, bool)> {
     let rest = w.strip_prefix("<<")?;
     if rest.starts_with('<') || quoted_operator(w) {
@@ -439,7 +440,7 @@ pub(crate) fn heredoc_delims<S: AsRef<str>>(cmd: &[S]) -> Vec<String> {
     let mut words = cmd.iter().map(|w| w.as_ref());
     while let Some(w) = words.next() {
         match heredoc_operator(w) {
-            Some((delim, _)) if delim.is_empty() => out.extend(words.next().map(heredoc_name)),
+            Some(_) if matches!(w, "<<" | "<<-") => out.extend(words.next().map(heredoc_name)),
             Some((delim, _)) => out.push(delim),
             None => {}
         }

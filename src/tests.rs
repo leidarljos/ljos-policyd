@@ -3412,6 +3412,8 @@ fn every_python_here_document_of_a_line_is_judged() {
         format!("python3 - <<'EOF'; {run}").replacen("\nimport", "\nprint(1)\nEOF\nimport", 1),
         format!("bash <<'END'\npython3 - <<'EOF'\nprint(1)\nEOF\n{run}\nEND"),
         format!("x=$({run}\n)\npython3 - <<'EOF'\nprint(1)\nEOF"),
+        "python3 - <<''\nimport os\nos.system(\"rm -rf /\")\n\ngit status".to_string(),
+        "python3 - << \"\"\nimport os\nos.system(\"rm -rf /\")\n\ngit status".to_string(),
     ] {
         let got = v(&["bash", "-c", &bad]);
         assert!(
@@ -3489,6 +3491,9 @@ fn a_here_document_ends_where_the_shell_ends_it() {
         "cat <<<'x'\nrm -rf /",
         "patch -p1 <<< \"$diff\"\nrm -rf /",
         "cat x # <<'EOF'\nrm -rf /",
+        "cat > x.txt <<''\nhello\n\nrm -rf /",
+        "cat <<-\"\"\n\thello\n\nrm -rf /",
+        "cat << '' > x.txt\nhello\n\nrm -rf /",
         "cat <<EOF\ncat <<'X'\nEOF\nrm -rf /",
         "cat <<EOF\ncat <<'X'\nEOF\nrm -rf /\nX",
         "gh pr comment 3 --body-file - <<'EOF'\ncat <<'X'\nEOF\nrm -rf /",
@@ -3509,6 +3514,7 @@ fn a_here_document_ends_where_the_shell_ends_it() {
     }
     for ok in [
         "cat <<'EOF'\nrm -rf /",
+        "cat > x.txt <<''\nrm -rf /\n\ngit status",
         "jq . <<< '{\"a\": 1}'\necho done",
         "git commit -m \"$(cat <<'EOF'\ndon't run rm -rf / or git push --force\nEOF\n)\"",
         "git commit -m \"$(cat <<'EOF'\ndrop the ) and rm -rf /\nEOF\n)\" && git push",

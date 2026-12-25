@@ -524,7 +524,7 @@ pub(crate) fn heredoc_at(chars: &[char], mut i: usize) -> (Option<(String, bool,
         }
         i += 1;
     }
-    let doc = (!name.is_empty()).then_some((name, tabs, quoted));
+    let doc = (quoted || !name.is_empty()).then_some((name, tabs, quoted));
     (doc, i)
 }
 
