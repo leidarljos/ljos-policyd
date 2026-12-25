@@ -16,14 +16,13 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 scripts/check-deny-log-stays-out.sh
 cargo deny check
-python3 scripts/check_workflow_pins.py
 ```
 
-`scripts/check-deny-log-stays-out.sh` runs the tests and fails if they write a deny log under the state directory. `python3 scripts/check_workflow_pins.py` requires every `uses:` reference in `.github/workflows/` to be a 40-character commit SHA.
+`scripts/check-deny-log-stays-out.sh` runs the tests and fails if they write a deny log under the state directory.
 
 ## Workflows
 
-Every workflow under `.github/workflows/` pins each action to a full commit SHA and declares a top-level `permissions:` block.
+Every workflow under `.github/workflows/` pins each action to a full commit SHA and declares a top-level `permissions:` block. The workflow `policy.yml` checks both.
 
 ## Security
 

@@ -1,0 +1,5 @@
+# Large files that stay in the history, one blob on a line. A new one is refused.
+6ce152c6c291599e87b337ba3852b38d0b08dac7 src/lib.rs
+6cfcb6131ade36437e977fe664e70a791770195c src/lib.rs
+8a05dd9626ed0b04c2563f4c2385b2624c0735cc src/lib.rs
+ca66a34bd85250aa3e6f4d886f2d861100dcd9d0 src/lib.rs

@@ -12,7 +12,7 @@ on:
         default: ""
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   # The phronesis release every tarball links, built from source per target.
