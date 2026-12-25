@@ -5,12 +5,12 @@ use std::borrow::Cow;
 
 use super::{
     ask, base_of, brace_expands, command_roots, commands, credential_read, decoded_exec,
-    deletes_a_root_tree, disk, ended_commands, expand_aliases, git_dangerous, harm, inner_commands,
-    inner_commands_expanded, interpreter_rmtree, is_assignment, is_privilege, is_redirection,
-    lexical_norm, note_cap_label, open, peel_cd_command_word, phase, piece_base, python_pipe,
-    quoted_body, raw_disk, recursive_delete_off_tmp, remote_exec, seat_guard_denial, under_tmp,
-    unquote, unresolved, unwrap_wrappers, writes_block_device, Checked, CredRead, Decision, GitHit,
-    PolicyReason, Scratch, DECODERS, DISK_WRITERS, FETCHERS, SHELLS, TRASHERS,
+    deletes_a_root_tree, disk, ended_commands, expand_aliases, git_command, git_dangerous, harm,
+    inner_commands, inner_commands_expanded, interpreter_rmtree, is_assignment, is_privilege,
+    is_redirection, lexical_norm, note_cap_label, open, peel_cd_command_word, phase, piece_base,
+    python_pipe, quoted_body, raw_disk, recursive_delete_off_tmp, remote_exec, seat_guard_denial,
+    under_tmp, unquote, unresolved, unwrap_wrappers, writes_block_device, Checked, CredRead,
+    Decision, GitHit, PolicyReason, Scratch, DECODERS, DISK_WRITERS, FETCHERS, SHELLS, TRASHERS,
 };
 
 /// How many steps the walk reads past the line.
@@ -433,7 +433,8 @@ fn host_argv_rules(argv: &[String], bound: &Scratch) -> Checked {
     // A command word left as `$g` or `${GIT}` could be git: the git rules
     // read it as git rather than let the variable hide the call.
     if base == "git" || unresolved(base) {
-        if let Some(hit) = git_dangerous(argv) {
+        let call = git_command(argv);
+        if let Some(hit) = git_dangerous(&call) {
             match hit {
                 GitHit::Deny(token) => {
                     return deny_shell(PolicyReason::ShellGitDangerous, token);
@@ -444,7 +445,7 @@ fn host_argv_rules(argv: &[String], bound: &Scratch) -> Checked {
                     notes.extend(open::noted(&inner.token).map(|(_, rule)| rule.to_string()));
                 }
             }
-        } else if let Some(token) = harm::git_lost_work(argv) {
+        } else if let Some(token) = harm::git_lost_work(&call) {
             return Checked {
                 decision: Decision::Prompt,
                 code: PolicyReason::HighRiskPrompt,

@@ -938,6 +938,53 @@ fn git_config_on_the_line_does_not_hide_what_runs() {
     );
 }
 
+/// What `argv` prints, and the rows it adds to a deny log of its own.
+fn judged(argv: &[&str]) -> (String, String) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let log = std::env::temp_dir().join(format!(
+        "policyd-judged-{}-{}.log",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_file(&log);
+    set_thread_deny_log(Some(log.clone()));
+    let said = v(argv);
+    set_thread_deny_log(None);
+    let rows = std::fs::read_to_string(&log).unwrap_or_default();
+    let _ = std::fs::remove_file(&log);
+    (said, rows)
+}
+
+/// A script is judged as a whole before its commands are judged one by
+/// one. The words behind a separator are not arguments of the git call in
+/// front of it.
+#[test]
+fn an_option_of_a_later_command_is_not_an_option_of_git() {
+    for script in [
+        "git push origin main && rm -f notes.txt",
+        "git push origin main && tail -f ci.log",
+        "git push origin main && kubectl apply -f k8s/",
+        "git push origin main; rm -f notes.txt",
+        "git push origin main | grep -f patterns.txt",
+        "git checkout main && rm -f notes.txt",
+    ] {
+        let (said, rows) = judged(&["sh", "-c", script]);
+        assert_eq!(said, "allow", "{script}");
+        assert_eq!(rows, "", "{script}");
+    }
+    let typed = ["git", "push", "origin", "main;", "rm", "-f", "notes.txt"];
+    assert_eq!(judged(&typed), ("allow".into(), String::new()));
+
+    // Read as options of the checkout, the words of the push are a
+    // discard of the work tree and not a force push.
+    let script = "git checkout main && git push --force origin main";
+    let (said, rows) = judged(&["sh", "-c", script]);
+    assert_eq!(said, allow_annotation("git-force-push"));
+    assert!(rows.contains("\tgit-force-push\t"), "{rows}");
+}
+
 #[test]
 fn a_multi_call_binary_runs_its_applet() {
     assert_eq!(

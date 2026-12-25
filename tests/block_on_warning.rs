@@ -209,6 +209,23 @@ fn a_plain_command_stays_allow_when_the_setting_is_on() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// `-f` is an option of the second command, so the push in front of it is
+/// an ordinary one and is not refused.
+#[test]
+fn an_option_of_a_later_command_does_not_block_git() {
+    let path = config("later", "block-on-warning true\n");
+    for script in [
+        "git push origin main && rm -f notes.txt",
+        "git push origin main && tail -f ci.log",
+        "git push origin main && kubectl apply -f k8s/",
+        "git checkout main && rm -f notes.txt",
+    ] {
+        let (code, line, _) = run(check(Some(&path), &["sh", "-c", script]));
+        assert_eq!((code, line.as_str()), (Some(0), "allow\n"), "{script}");
+    }
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 #[test]
 fn an_unwritable_deny_log_does_not_hide_the_warning_from_the_setting() {
     let path = config("log", "block-on-warning true\n");

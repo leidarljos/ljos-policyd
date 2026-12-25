@@ -358,6 +358,25 @@ pub(crate) fn ended_commands(argv: &[String]) -> Vec<(Vec<&str>, &str)> {
     out
 }
 
+/// The words of the first command of `argv`, cut where [`ended_commands`]
+/// cuts. Empty when a separator comes first.
+pub(crate) fn first_command(argv: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for a in argv {
+        if matches!(a.as_str(), ";" | "&&" | "||" | "|" | "&") {
+            break;
+        }
+        let tok = a.trim_end_matches(';');
+        if !tok.is_empty() {
+            out.push(tok.to_string());
+        }
+        if tok.len() < a.len() {
+            break;
+        }
+    }
+    out
+}
+
 pub(crate) fn is_redirection(a: &str) -> bool {
     let rest = redirection_body(a);
     rest.starts_with('>') || rest.starts_with('<')

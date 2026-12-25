@@ -2,8 +2,8 @@
 //! deletes, and config that runs a command.
 
 use super::{
-    climbs, disk, harm, host_argv_table_at, open, quoted_body, shell_words, Checked, Decision,
-    Scratch,
+    climbs, disk, first_command, harm, host_argv_table_at, open, quoted_body, shell_words, Checked,
+    Decision, Scratch,
 };
 
 /// `git push` options that take the next word as their value.
@@ -244,9 +244,9 @@ pub(crate) fn unresolved(base: &str) -> bool {
     quoted_body(base).starts_with('$')
 }
 
-/// Git's subcommand and the words after it, past global options such as
-/// `-C DIR`, `-c KEY=VALUE` and `--git-dir=DIR`.
-pub(crate) fn git_subcommand(argv: &[String]) -> Option<(&str, &[String])> {
+/// Where git's subcommand stands, past global options such as `-C DIR`,
+/// `-c KEY=VALUE` and `--git-dir=DIR`.
+fn subcommand_at(argv: &[String]) -> Option<usize> {
     let mut i = 1;
     while i < argv.len() {
         let a = argv[i].as_str();
@@ -255,10 +255,27 @@ pub(crate) fn git_subcommand(argv: &[String]) -> Option<(&str, &[String])> {
         } else if a.starts_with('-') {
             i += 1;
         } else {
-            return Some((a, &argv[i + 1..]));
+            return Some(i);
         }
     }
     None
+}
+
+/// Git's subcommand and the words after it.
+pub(crate) fn git_subcommand(argv: &[String]) -> Option<(&str, &[String])> {
+    let at = subcommand_at(argv)?;
+    Some((argv[at].as_str(), &argv[at + 1..]))
+}
+
+/// The git command `argv` starts with. A whole script is judged with its
+/// separators as words, and what stands behind one belongs to another
+/// command, which the walk judges on its own. The value of a global option
+/// is git's, whatever it ends in.
+pub(crate) fn git_command(argv: &[String]) -> Vec<String> {
+    let at = subcommand_at(argv).unwrap_or(argv.len());
+    let mut out = argv[..at].to_vec();
+    out.extend(first_command(&argv[at..]));
+    out
 }
 
 /// Pathspecs that name the whole tree.
