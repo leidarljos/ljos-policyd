@@ -578,6 +578,11 @@ const RULES: &[Rule] = &[
         false,
     ),
     Rule::row(
+        "high-risk-prompt",
+        "the rule pack asks about a command",
+        false,
+    ),
+    Rule::row(
         "mv-tree-outside",
         "mv replaces a tree outside the work tree",
         false,
@@ -591,6 +596,11 @@ const RULES: &[Rule] = &[
         "path-outside-workspace",
         "a path is outside the workspace",
         true,
+    ),
+    Rule::row(
+        "path-sensitive-deny",
+        "the rule pack names a sensitive path",
+        false,
     ),
     Rule::row(
         "persistence-tamper",
@@ -641,6 +651,26 @@ const RULES: &[Rule] = &[
     Rule::row(
         "session-kill",
         "a broadcast or session-terminating signal kills the login session",
+        false,
+    ),
+    Rule::row(
+        "shell-dangerous-runner",
+        "the rule pack names a dangerous command",
+        false,
+    ),
+    Rule::row(
+        "shell-git-dangerous",
+        "the rule pack names a dangerous git command",
+        false,
+    ),
+    Rule::row(
+        "shell-privilege-denied",
+        "the rule pack names a privilege runner",
+        false,
+    ),
+    Rule::row(
+        "shell-remote-exec",
+        "the rule pack names a remote or decoded script",
         false,
     ),
     Rule::row(

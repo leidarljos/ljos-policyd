@@ -1,0 +1,1 @@
+`rules` lists every name that a rule pack gives. `high-risk-prompt`, `path-sensitive-deny`, `shell-dangerous-runner`, `shell-git-dangerous`, `shell-privilege-denied` and `shell-remote-exec` were missing. Their verdict lines end in a sentence, as those of every other rule do.

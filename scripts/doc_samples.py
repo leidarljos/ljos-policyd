@@ -163,9 +163,11 @@ git-stash-clear	warn	git stash clear deletes every stash entry
 git-stash-drop	warn	git stash drop deletes a stash entry
 git-update-ref-delete	warn	git update-ref -d deletes a ref
 git-worktree-force-remove	warn	git worktree remove --force deletes a work tree
+high-risk-prompt	warn	the rule pack asks about a command
 mv-tree-outside	warn	mv replaces a tree outside the work tree
 nesting-unread	warn	a nested command past the depth cap was not read
 path-outside-workspace	irreversible	a path is outside the workspace
+path-sensitive-deny	warn	the rule pack names a sensitive path
 persistence-tamper	warn	mutates host/repo persistence target (SSH keys, cron, systemd, hooks)
 python-dash-c-denied	warn	Python -c is not run through uv
 python-missing-pep723	irreversible	a Python file has no PEP 723 script block
@@ -177,6 +179,10 @@ rm-rf-outside-tmp	irreversible	a recursive delete reaches outside /tmp and /var/
 rsync-delete-outside	irreversible	rsync --delete reaches outside the work tree
 seat-guard-path	warn	a command writes a seat or policy file
 session-kill	warn	a broadcast or session-terminating signal kills the login session
+shell-dangerous-runner	warn	the rule pack names a dangerous command
+shell-git-dangerous	warn	the rule pack names a dangerous git command
+shell-privilege-denied	warn	the rule pack names a privilege runner
+shell-remote-exec	warn	the rule pack names a remote or decoded script
 shell-secret-in-argv	irreversible	a secret is on the command line
 sudo	warn	a privilege runner is on the command
 terminal-escape-injection	warn	raw ANSI/OSC terminal escape injection in argv
@@ -323,10 +329,16 @@ RULES_PAGE = {
 # Rules that only a phronesis pack reports, so a host-table build cannot show
 # one.
 PACK_RULES = {
+    "high-risk-prompt",
     "path-outside-workspace",
+    "path-sensitive-deny",
     "python-dash-c-denied",
     "python-missing-pep723",
     "python-requires-uv-run",
+    "shell-dangerous-runner",
+    "shell-git-dangerous",
+    "shell-privilege-denied",
+    "shell-remote-exec",
     "shell-secret-in-argv",
 }
 

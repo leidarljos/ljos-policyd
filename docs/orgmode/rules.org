@@ -361,10 +361,16 @@ allow	warn	nesting-unread	a nested command past the depth cap was not read
 
 A build that links phronesis runs the rule pack of that library after the table, and
 a hit there prints the name and the reason the pack gives. These names come from a
-pack alone: =shell-secret-in-argv=, =path-outside-workspace=, =python-requires-uv-run=,
-=python-dash-c-denied= and =python-missing-pep723=. A pack also names a setuid =chmod=
-and a recursive =chmod= or =chown=, as =shell-dangerous-runner=. The
-[[file:explanation.org][explanation]] says which pack a build loads.
+pack alone: =high-risk-prompt=, =path-outside-workspace=, =path-sensitive-deny=,
+=python-dash-c-denied=, =python-missing-pep723=, =python-requires-uv-run=,
+=shell-dangerous-runner=, =shell-git-dangerous=, =shell-privilege-denied=,
+=shell-remote-exec= and =shell-secret-in-argv=. A setuid =chmod= and a recursive =chmod=
+or =chown= are =shell-dangerous-runner=, =git reflog expire --expire=now= is
+=shell-git-dangerous=, and =machinectl= is =shell-privilege-denied=. The pack also has
+rules of the table: =shell-remote-exec= is its =curl-pipe-shell=, =path-sensitive-deny=
+its =reads-credential= and =high-risk-prompt= its =credential-mention=. It is asked about
+a line that the table lets through, so these three show where the two read a line
+differently. The [[file:explanation.org][explanation]] says which pack a build loads.
 
 * What the table does not read
 

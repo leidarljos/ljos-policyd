@@ -94,3 +94,35 @@ fn a_pack_token_is_the_code_name_then_the_reason() {
     );
     assert_eq!(token_for(PolicyReason::PackMissing, ""), "pack-missing");
 }
+
+/// A name that only a pack gives has a row in `rules` and its sentence on
+/// the verdict line, as a name of the table has.
+#[test]
+fn a_name_of_the_pack_is_a_listed_rule() {
+    use ljos_policyd::policy_capnp::PolicyReason;
+    for (code, reason) in [
+        (PolicyReason::HighRiskPrompt, "credential-mention"),
+        (PolicyReason::PathOutsideWorkspace, "path outside workspace"),
+        (
+            PolicyReason::PathSensitiveDeny,
+            "reads-credential: cat with a",
+        ),
+        (PolicyReason::PythonDashCDenied, "python -c denied"),
+        (PolicyReason::PythonMissingPep723, "no PEP 723 metadata"),
+        (PolicyReason::PythonRequiresUvRun, "use uv run"),
+        (PolicyReason::ShellDangerousRunner, "chmod-setuid"),
+        (PolicyReason::ShellGitDangerous, "git-reflog-expire"),
+        (PolicyReason::ShellPrivilegeDenied, "sudo"),
+        (PolicyReason::ShellRemoteExec, "curl-pipe-shell"),
+        (PolicyReason::ShellSecretInArgv, "gitlab token"),
+    ] {
+        let name = ljos_policyd::code_name(code);
+        let row = ljos_policyd::rules().iter().find(|r| r.name() == name);
+        let row = row.unwrap_or_else(|| panic!("no row for {name}"));
+        let line = ljos_policyd::allow_annotation(&ljos_policyd::token_for(code, reason));
+        assert_eq!(
+            line,
+            format!("allow\twarn\t{name}: {reason}\t{}: {reason}", row.warning())
+        );
+    }
+}
