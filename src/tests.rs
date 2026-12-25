@@ -3245,6 +3245,7 @@ fn the_text_a_python_program_holds_is_data() {
         for ok in [
             format!("python3 - <<'EOF'\n{program}\nEOF"),
             format!("cd src && python3 <<'EOF'\n{program}\nEOF\ngit diff --stat | tail -3"),
+            format!("R=/srv/x; cd $R; python3 - <<'EOF'\n{program}\nEOF\nGIT_PAGER=cat git log"),
             format!("timeout 60 python3 - > out.txt <<'EOF'\n{program}\nEOF\ncargo fmt --all"),
             format!("python3 - <<'EOF' && sed -n '1,20p' src/tests.rs\n{program}\nEOF"),
             format!(
@@ -3284,6 +3285,8 @@ fn a_python_program_that_may_run_its_text_is_judged() {
         "import os, runpy\nprint('os.system(\"rm -rf /\")')",
         "compile('os.system(\"rm -rf /\")', 'x', 'single')",
         "print.__self__.eval('os.system(\"rm -rf /\")')",
+        "import sys\nsys._getframe().f_builtins['exec']('os.system(\"rm -rf /\")')",
+        "import typing\ntyping.ForwardRef('os.system(\"rm -rf /\")')._evaluate({}, {}, set())",
         "import shutil\nprint(\"never shutil.rmtree('/tmp/x')\")\nshutil.rmtree(\"/\")",
     ] {
         let line = format!("python3 - <<'EOF'\n{program}\nEOF");
@@ -3306,6 +3309,9 @@ fn a_python_program_that_may_run_its_text_is_judged() {
         format!("python3 - > x.py <<'EOF'\n{text}\nfind . -name x.py -exec python3 {{}} ';'"),
         format!("python3 - > x.py <<'EOF'\n{text}\nsed -n '1e python3 x.py' notes.txt"),
         format!("python3 - > x.py <<'EOF'\n{text}\ngit -c core.editor=./x.py commit"),
+        format!("python3 - > x.py <<'EOF'\n{text}\nGIT_EDITOR=./x.py git commit"),
+        format!("python3 - > x.py <<'EOF'\n{text}\nexport PAGER=./x.py; git log"),
+        format!("python3 - > cargo <<'EOF'\n{text}\nPATH=.:$PATH; cargo fmt"),
         format!("python3 - > x.py <<'EOF'\n{text}\nX=./x.py; $X"),
         format!("python3 - <<EOF\n$HEAD\n{text}"),
     ] {

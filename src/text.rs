@@ -348,11 +348,31 @@ pub(crate) fn command_rereads(cmd: &[&str]) -> bool {
         || (!head.starts_with('(') && (head.contains(['$', '`', '{']) || named_by_path(head)))
 }
 
+/// Whether `w` sets a variable by which a shell, `git` or another program
+/// finds one to run or to load, as `GIT_EDITOR=./x.py` and `PATH=.:$PATH`
+/// do. A bare name, as in `GIT_PAGER=cat`, is no file the line wrote.
+fn names_a_program(w: &str) -> bool {
+    const PARTS: &[&str] = &[
+        "COMMAND", "EDITOR", "ENV", "PAGER", "PATH", "SHELL", "VISUAL",
+    ];
+    const STEMS: &[&str] = &["BASH", "CARGO", "GIT_", "LD_", "LESS", "PYTHON", "RUST"];
+    let Some((name, value)) = w.split_once('=').filter(|_| is_assignment(w)) else {
+        return false;
+    };
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    !value.chars().all(plain)
+        && (PARTS.iter().any(|part| name.contains(part))
+            || STEMS.iter().any(|stem| name.starts_with(stem)))
+}
+
 /// Whether `cmd` may run text that a program of the line holds, prints or
 /// writes to a file. Only what is known not to says no: the programs of
 /// [`TEXT_PROGRAMS`], and a python whose own program only holds text. A
 /// shell's `-c` script and a subshell are walked as their own commands.
 fn command_runs_text(cmd: &[&str]) -> bool {
+    if cmd.iter().any(|w| names_a_program(w)) {
+        return true;
+    }
     let closes = |w: &&str| matches!(*w, "for" | "done" | "fi" | "esac" | "}");
     if cmd.first().is_some_and(closes) {
         return false;
@@ -378,7 +398,11 @@ fn command_runs_text(cmd: &[&str]) -> bool {
                 || git_subcommand(run).is_none_or(|(sub, _)| !GIT_TEXT.contains(&sub))
         }
         "cargo" => run.get(1).is_none_or(|w| w != "fmt"),
-        "rg" => run.iter().any(|w| w.starts_with("--pre")),
+        "rg" => run.iter().any(|w| {
+            ["--pre", "--hostname-bin"]
+                .iter()
+                .any(|flag| w.starts_with(flag))
+        }),
         "sed" => !prints_lines(&run[1..]),
         b => !TEXT_PROGRAMS.contains(&b),
     }

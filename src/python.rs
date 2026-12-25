@@ -216,15 +216,21 @@ fn receiver(view: &str, at: usize) -> Option<&str> {
 }
 
 /// Whether `name` starts a process, runs text as code, or looks one of
-/// those up by a name that is text.
+/// those up by a name that is text. An annotation is text that
+/// `get_type_hints`, `ForwardRef` and `singledispatch` run.
 fn runs_text(name: &str) -> bool {
     const NAMES: &[&str] = &[
+        "ForwardRef",
         "Popen",
         "breakpoint",
         "call",
         "check_call",
         "check_output",
         "eval",
+        "evaluate_forward_ref",
+        "f_builtins",
+        "f_globals",
+        "f_locals",
         "get_type_hints",
         "getattr",
         "getoutput",
@@ -232,7 +238,10 @@ fn runs_text(name: &str) -> bool {
         "globals",
         "locals",
         "popen",
+        "remote_exec",
         "run",
+        "singledispatch",
+        "singledispatchmethod",
         "startfile",
         "system",
         "vars",
