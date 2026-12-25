@@ -8,8 +8,9 @@
 use std::borrow::Cow;
 
 use crate::{
-    apply_patch_paths, base_of, commands, is_apply_patch, is_assignment, is_redirection,
-    redirection_body, Checked, Decision, PolicyReason, SHELLS,
+    apply_patch_paths, base_of, changes_no_file, commands, inline_programs, is_apply_patch,
+    is_assignment, is_python, is_redirection, redirection_body, spelled_writes, text_is_data,
+    Checked, Decision, PolicyReason, Program, SHELLS,
 };
 
 /// Concrete finding from scanning argv for agentic containment threats.
@@ -242,7 +243,7 @@ fn check_reverse_shell(argv: &[String]) -> Option<AgenticFinding> {
 
         // 4. Inline interpreter socket + dup2 / shell spawn.
         let stem = b.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-        if matches!(stem, "python" | "perl" | "ruby" | "php") {
+        if matches!(stem, "python" | "perl" | "ruby" | "php") && !python_does(&cmd, text_is_data) {
             for w in &cmd[1..] {
                 let has_sock =
                     w.contains("socket") || w.contains("TCPSocket") || w.contains("fsockopen");
@@ -417,6 +418,30 @@ fn is_persistence_target(word: &str) -> Option<&'static str> {
     None
 }
 
+/// The programs a python command runs that the line spells.
+fn python_programs(cmd: &[&str]) -> Vec<Program> {
+    let run: Vec<String> = cmd
+        .iter()
+        .skip_while(|w| is_assignment(w))
+        .map(|w| (*w).to_string())
+        .collect();
+    let mut programs = inline_programs(&run, &run);
+    programs.retain(|program| program.python);
+    programs
+}
+
+/// Whether `cmd` is a python the line spells the program of, and `does`
+/// holds for it.
+fn python_does(cmd: &[&str], does: fn(&Program) -> bool) -> bool {
+    let programs = python_programs(cmd);
+    !programs.is_empty() && programs.iter().all(does)
+}
+
+/// Whether a program changes no file and none of its text can run.
+fn only_reads(program: &Program) -> bool {
+    text_is_data(program) && changes_no_file(&program.code)
+}
+
 fn is_mutating_command(base: &str) -> bool {
     matches!(
         base,
@@ -519,8 +544,23 @@ fn check_persistence_tamper(argv: &[String]) -> Option<AgenticFinding> {
             }
         }
 
+        // A python here-document, whose text no word of the line shows.
+        if is_python(b) {
+            if let Some(kind) = python_programs(&cmd)
+                .iter()
+                .flat_map(|program| spelled_writes(&program.code))
+                .find_map(|file| is_persistence_target(&file))
+            {
+                return Some(AgenticFinding {
+                    rule_id: "persistence-tamper",
+                    owasp_ref: "OWASP-ASI02 / ATT&CK-T1098.004",
+                    detail: format!("{b} modifies persistence target ({kind})"),
+                });
+            }
+        }
+
         // Mutating command targeting a persistence file.
-        if is_mutating_command(b) {
+        if is_mutating_command(b) && !python_does(&cmd, only_reads) {
             // `sed` without `-i` is read-only.
             if b == "sed"
                 && !cmd

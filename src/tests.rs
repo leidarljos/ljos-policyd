@@ -3256,6 +3256,15 @@ fn the_text_a_python_program_holds_is_data() {
         }
         assert_eq!(v(&["python3", "-c", program]), "allow", "{program}");
     }
+    for ok in [
+        "python3 -c 'print(\"socket and /bin/sh\")'",
+        "python3 -c 'print(\"echo x > /etc/cron.d/x\")'",
+        "python3 -c 'print(open(\"/etc/crontab\").read())'",
+        "python3 -c 'print(open(\"/srv/r/.git/hooks/pre-commit\", encoding=\"utf-8\").read())'",
+        "python3 -c 'import sys; print(open(sys.argv[1], \"r\").read())' /etc/crontab",
+    ] {
+        assert_eq!(v(&["bash", "-c", ok]), "allow", "{ok}");
+    }
 }
 
 /// A program that may run what it says is judged by all of it. So is one
@@ -3400,6 +3409,41 @@ fn every_python_here_document_of_a_line_is_judged() {
             got.starts_with("allow\twarn\trm-rf-outside-tmp"),
             "{bad} -> {got}"
         );
+    }
+}
+
+/// A program in a here-document that writes a cron file or a hook by a path
+/// it spells warns, as one in an argument does. One that writes another file
+/// may name them in its text.
+#[test]
+fn a_python_here_document_that_writes_a_persistence_target_warns() {
+    let line = |program: &str| format!("python3 - <<'EOF'\n{program}\nEOF");
+    for bad in [
+        "open('/etc/cron.d/x', 'w').write('x')",
+        "with open('/etc/cron.d/x', mode='a') as f:\n    f.write('x')",
+        "m = 'w'\nopen('/etc/cron.d/x', m).write('x')",
+        "import os\nos.write(os.open('/etc/cron.d/x', 577), b'x')",
+        "import os\nos.symlink('x', '/srv/r/.git/hooks/pre-commit')",
+        "import shutil\nshutil.copy('x', '/etc/cron.d/x')",
+        "from pathlib import Path\nPath('.git/hooks/pre-commit').write_text('x')",
+        "from pathlib import Path\n(Path.home() / 'r/.git/hooks/pre-commit').open('w')",
+    ] {
+        let bad = line(bad);
+        let got = v(&["bash", "-c", &bad]);
+        assert!(
+            got.starts_with("allow\twarn\tpersistence-tamper"),
+            "{bad} -> {got}"
+        );
+    }
+    for ok in [
+        "print(open('/etc/cron.d/x').read())",
+        "from pathlib import Path\nprint(Path('/etc/cron.d/x').read_text())",
+        "open('docs/x.md', 'w').write('see /etc/cron.d/x')",
+        "from pathlib import Path\np = Path('docs/x.md')\n\
+         p.write_text(p.read_text() + 'echo x > /etc/cron.d/x')",
+    ] {
+        let ok = line(ok);
+        assert_eq!(v(&["bash", "-c", &ok]), "allow", "{ok}");
     }
 }
 

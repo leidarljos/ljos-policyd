@@ -4,8 +4,8 @@
 use std::borrow::Cow;
 
 use super::{
-    command_rereads, is_fstring_prefix, is_py_ident_char, line_runs_text, skip_py_string,
-    subprocess_cwd, with_cwd, Program,
+    command_rereads, is_fstring_prefix, is_py_ident_char, line_runs_text, python_code_writes,
+    quoted_strings, skip_py_string, subprocess_cwd, with_cwd, Program,
 };
 
 /// Modules that start no process, run no text and open no connection, but
@@ -49,6 +49,71 @@ const TEXT_MODULES: &[&str] = &[
     "tomllib",
     "typing",
     "unicodedata",
+];
+
+/// Names by which a program of [`TEXT_MODULES`] makes, changes or removes a
+/// file. `open`, `write` and `replace` depend on their call.
+const WRITING_NAMES: &[&str] = &[
+    "FileIO",
+    "FileType",
+    "NamedTemporaryFile",
+    "TemporaryDirectory",
+    "TemporaryFile",
+    "chflags",
+    "chmod",
+    "chown",
+    "copy",
+    "copy2",
+    "copy_file_range",
+    "copy_into",
+    "copyfile",
+    "copyfileobj",
+    "copymode",
+    "copystat",
+    "copytree",
+    "fchmod",
+    "fchown",
+    "fdopen",
+    "ftruncate",
+    "hardlink_to",
+    "lchflags",
+    "lchmod",
+    "lchown",
+    "link",
+    "link_to",
+    "make_archive",
+    "makedirs",
+    "mkdir",
+    "mkdtemp",
+    "mkfifo",
+    "mknod",
+    "mkstemp",
+    "move",
+    "move_into",
+    "posix_fallocate",
+    "pwrite",
+    "pwritev",
+    "remove",
+    "removedirs",
+    "removexattr",
+    "rename",
+    "renames",
+    "rmdir",
+    "rmtree",
+    "sendfile",
+    "setxattr",
+    "splice",
+    "symlink",
+    "symlink_to",
+    "touch",
+    "truncate",
+    "unlink",
+    "unpack_archive",
+    "utime",
+    "write_bytes",
+    "write_text",
+    "writelines",
+    "writev",
 ];
 
 /// How many characters of a call are read in search of its end.
@@ -449,4 +514,87 @@ pub(crate) fn python_command(
         out.push(Handed::Words(words));
     }
     Some(out)
+}
+
+/// Whether the `open` whose name ends at `end` can only read: it gives no
+/// mode, or one of the letters that read. For a `method` of a path the mode
+/// is the first argument.
+fn opens_to_read(code: &str, shape: &str, end: usize, method: bool) -> bool {
+    let reads = |&(from, to): &(usize, usize)| {
+        let arg = code[from..to].trim();
+        let mode = match arg.split_once('=') {
+            Some((key, _))
+                if matches!(key.trim(), "buffering" | "encoding" | "errors" | "newline") =>
+            {
+                return true;
+            }
+            Some((key, mode)) if key.trim() == "mode" => mode.trim(),
+            _ => arg,
+        };
+        arg.is_empty()
+            || string_at(mode).is_some_and(|(mode, _)| mode.chars().all(|c| "rbtU".contains(c)))
+    };
+    args_at(shape, end)
+        .and_then(|start| call_parts(shape, start))
+        .is_some_and(|parts| parts.iter().skip(usize::from(!method)).all(reads))
+}
+
+/// Whether the name `open` at `at` is the method of a path, whose first
+/// argument is the mode.
+fn opens_a_path(view: &str, at: usize) -> bool {
+    receiver(view, at).is_some_and(|from| !matches!(from, "io" | "os" | "tokenize"))
+}
+
+/// Whether a program that only holds text also leaves every file as it is.
+/// A name it does not know the use of counts as a write.
+pub(crate) fn changes_no_file(code: &str) -> bool {
+    let (Some(view), Some(shape)) = (blanked(code, Strings::Plain), call_shape(code)) else {
+        return false;
+    };
+    !python_code_writes(code)
+        && names(&view).iter().all(|&(at, name)| match name {
+            "open" => {
+                receiver(&view, at) != Some("os")
+                    && opens_to_read(code, &shape, at + name.len(), opens_a_path(&view, at))
+            }
+            "replace" => receiver(&view, at).is_some(),
+            "write" => matches!(receiver(&view, at), Some("stdout" | "stderr")),
+            // `import os as o` hides what a name belongs to.
+            "as" => !view[statement_at(&view, at)..at].contains("import"),
+            _ => !WRITING_NAMES.contains(&name),
+        })
+}
+
+/// The strings a program names a file with that it writes or changes: in
+/// `open(PATH, "w")`, in the call of another function that changes files, and
+/// in what a method such as `.write_text(...)` is called on.
+pub(crate) fn spelled_writes(code: &str) -> Vec<String> {
+    let Some(shape) = call_shape(code) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (at, name) in names(&shape) {
+        let end = at + name.len();
+        let Some(start) = args_at(&shape, end) else {
+            continue;
+        };
+        let method = opens_a_path(&shape, at);
+        let writes = match name {
+            "open" => !opens_to_read(code, &shape, end, method),
+            _ => WRITING_NAMES.contains(&name),
+        };
+        if !writes {
+            continue;
+        }
+        if method {
+            out.extend(quoted_strings(&code[statement_at(&shape, at)..at]));
+        }
+        // What these are given is the text of the file.
+        if !matches!(name, "write_bytes" | "write_text" | "writelines") {
+            for (from, to) in call_parts(&shape, start).unwrap_or_default() {
+                out.extend(quoted_strings(&code[from..to]));
+            }
+        }
+    }
+    out
 }

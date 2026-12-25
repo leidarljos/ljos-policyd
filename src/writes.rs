@@ -1120,7 +1120,7 @@ fn string_literal_ends_at(chars: &[char], floor: usize, end: usize) -> bool {
     false
 }
 
-fn python_code_writes(code: &str) -> bool {
+pub(crate) fn python_code_writes(code: &str) -> bool {
     if PYTHON_WRITE_CALLS.iter().any(|c| code.contains(c)) || python_open_writes(code) {
         return true;
     }
