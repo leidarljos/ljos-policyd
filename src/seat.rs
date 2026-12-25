@@ -10,8 +10,9 @@ use super::PolicyReason;
 #[cfg(has_phronesis)]
 use super::{
     command_after_keywords, command_roots, commands, embedded, ended_indices, expand_aliases,
-    git_subcommand, harm, inner_commands_expanded, is_redirection, leaves_tree, rm_recursive,
-    start_line, under_tmp, whole_tree, Checked, Decision, Place, Scratch, HOST_AGENT_LO, MAX_DEPTH,
+    git_subcommand, harm, inner_commands, inner_commands_expanded, is_redirection, plain_relative,
+    rm_recursive, start_line, under_tmp, whole_tree, Checked, Decision, Place, Scratch,
+    HOST_AGENT_LO, MAX_DEPTH,
 };
 
 #[cfg(has_phronesis)]
@@ -600,6 +601,29 @@ impl Seat {
 thread_local! {
     static CACHED_SEAT: std::cell::RefCell<Option<(SeatKey, Seat)>> =
         const { std::cell::RefCell::new(None) };
+}
+
+/// A `cd`, `pushd` or `popd` that can leave the working tree: an absolute
+/// target, `~`, `-`, `..`, a variable, or none at all (home).
+#[cfg(has_phronesis)]
+fn leaves_tree(argv: &[String], depth: usize) -> bool {
+    let here = commands(argv).iter().any(|cmd| {
+        let b = base_of(cmd[0]);
+        if b == "popd" {
+            return true;
+        }
+        if b != "cd" && b != "pushd" {
+            return false;
+        }
+        match cmd[1..].iter().find(|a| !a.starts_with('-') || **a == "-") {
+            Some(t) => !plain_relative(t),
+            None => true,
+        }
+    });
+    here || (depth < MAX_DEPTH
+        && inner_commands(argv)
+            .iter()
+            .any(|inner| inner.as_slice() != argv && leaves_tree(inner, depth + 1)))
 }
 
 #[cfg(has_phronesis)]

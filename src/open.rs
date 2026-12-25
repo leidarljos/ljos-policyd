@@ -670,7 +670,6 @@ const RULES: &[Rule] = &[
         "supplementary Unicode Variation Selector steganography in argv",
         false,
     ),
-    Rule::row("writes-outside", "writes outside", false),
 ];
 
 /// The rows `rules` prints, sorted by name.

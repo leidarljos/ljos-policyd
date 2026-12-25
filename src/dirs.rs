@@ -272,28 +272,6 @@ pub(crate) fn peel_cd_command_word<'a>(mut words: &'a [&'a str]) -> &'a [&'a str
     }
 }
 
-/// A `cd`, `pushd` or `popd` that can leave the working tree: an absolute
-/// target, `~`, `-`, `..`, a variable, or none at all (home).
-pub(crate) fn leaves_tree(argv: &[String], depth: usize) -> bool {
-    let here = commands(argv).iter().any(|cmd| {
-        let b = base_of(cmd[0]);
-        if b == "popd" {
-            return true;
-        }
-        if b != "cd" && b != "pushd" {
-            return false;
-        }
-        match cmd[1..].iter().find(|a| !a.starts_with('-') || **a == "-") {
-            Some(t) => !plain_relative(t),
-            None => true,
-        }
-    });
-    here || (depth < MAX_DEPTH
-        && inner_commands(argv)
-            .iter()
-            .any(|inner| inner.as_slice() != argv && leaves_tree(inner, depth + 1)))
-}
-
 /// The directory a command on the line runs in, and the paths the line
 /// has already created there. `open` is a created path whose name the
 /// line does not show: a later relative parent may be that path.
