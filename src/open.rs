@@ -787,6 +787,30 @@ pub fn irreversible(token: &str) -> bool {
     listed || head.starts_with("reads-credential")
 }
 
+/// Whether the deny log gets a row for the hit, unless the person lifted
+/// it: a refusal by a rule marked `irreversible`.
+pub(crate) fn recorded(checked: &Checked) -> bool {
+    checked.decision == Decision::Deny && irreversible(&checked.token)
+}
+
+/// The one of two hits a line is named by. One the deny log records comes
+/// first, then a refusal or an ask, then a warning. Of two equals the
+/// earlier one stays.
+pub(crate) fn stronger(held: Checked, next: Checked) -> Checked {
+    fn rank(checked: &Checked) -> u8 {
+        match checked.decision {
+            _ if recorded(checked) => 3,
+            Decision::Deny | Decision::Prompt => 2,
+            Decision::Allow => u8::from(noted(&checked.token).is_some()),
+        }
+    }
+    if rank(&next) > rank(&held) {
+        next
+    } else {
+        held
+    }
+}
+
 fn user_hit(patterns: &[String], argv: &[String]) -> Option<String> {
     if patterns.is_empty() || argv.is_empty() {
         return None;

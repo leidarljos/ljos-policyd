@@ -1,10 +1,7 @@
 //! Git calls that throw away work: force pushes, lease pushes, remote
 //! deletes, and config that runs a command.
 
-use super::{
-    climbs, disk, first_command, harm, host_argv_table_at, open, quoted_body, shell_words, Checked,
-    Decision, Scratch,
-};
+use super::{climbs, disk, first_command, harm, open, quoted_body, shell_words, unquote};
 
 /// `git push` options that take the next word as their value.
 const PUSH_VALUED: &[&str] = &["-o", "--push-option", "--receive-pack", "--exec", "--repo"];
@@ -271,7 +268,7 @@ pub(crate) fn git_subcommand(argv: &[String]) -> Option<(&str, &[String])> {
 /// separators as words, and what stands behind one belongs to another
 /// command, which the walk judges on its own. The value of a global option
 /// is git's, whatever it ends in.
-pub(crate) fn git_command(argv: &[String]) -> Vec<String> {
+fn git_command(argv: &[String]) -> Vec<String> {
     let at = subcommand_at(argv).unwrap_or(argv.len());
     let mut out = argv[..at].to_vec();
     out.extend(first_command(&argv[at..]));
@@ -303,7 +300,9 @@ pub(crate) fn git_configs(argv: &[String]) -> Vec<(String, String)> {
     while i < argv.len() {
         let a = argv[i].as_str();
         if a == "-c" {
-            if let Some((k, val)) = argv.get(i + 1).and_then(|kv| kv.split_once('=')) {
+            // The lexer keeps the quotes of a word that ends in `;`.
+            let pair = argv.get(i + 1).map(|kv| unquote(kv));
+            if let Some((k, val)) = pair.and_then(|kv| kv.split_once('=')) {
                 out.push((
                     k.to_ascii_lowercase(),
                     val.trim_matches(['"', '\'']).to_string(),
@@ -321,13 +320,83 @@ pub(crate) fn git_configs(argv: &[String]) -> Vec<(String, String)> {
     out
 }
 
-/// The table's hit on a string git hands to a shell. Git can run it from
-/// another directory, so it is judged with no work tree.
-fn git_shell_value(value: &str) -> Option<GitHit> {
-    let argv = ["sh", "-c", value].map(String::from);
-    let inner = host_argv_table_at(&argv, 1, &Scratch::default());
-    let hit = inner.decision != Decision::Allow || open::noted(&inner.token).is_some();
-    hit.then_some(GitHit::Shell(inner))
+/// The alias a config key defines, as `alias.NAME` or `alias.NAME.command`.
+fn alias_name(key: &str) -> Option<&str> {
+    let name = key.strip_prefix("alias.")?;
+    Some(name.strip_suffix(".command").unwrap_or(name))
+}
+
+/// The argv of a script git hands to a shell.
+fn shell_line(script: &str) -> Vec<String> {
+    ["sh", "-c", script].map(String::from).to_vec()
+}
+
+/// The shell line of an alias that starts with `!`. The words behind the
+/// alias go behind its script, and are `$1` and on inside it.
+fn alias_line(script: &str, rest: &[String]) -> Vec<String> {
+    if rest.is_empty() {
+        return shell_line(script);
+    }
+    let mut line = script.to_string();
+    for word in rest {
+        line.push_str(&format!(" '{}'", word.replace('\'', "'\\''")));
+    }
+    let mut argv = shell_line(&line);
+    argv.push(script.to_string());
+    argv.extend_from_slice(rest);
+    argv
+}
+
+/// What one git command runs.
+pub(crate) struct GitRuns {
+    /// The calls of git: the words as written, then each alias expansion.
+    pub(crate) calls: Vec<Vec<String>>,
+    /// The argv of each shell line git starts: an alias with a leading
+    /// `!`, then every `-c` value git runs as a command.
+    pub(crate) shells: Vec<Vec<String>>,
+}
+
+/// What the git command `argv` starts with runs.
+///
+/// An alias given with `-c` is expanded as git does it. The last
+/// definition counts, the global options stay in front, so `-C DIR` still
+/// says which checkout a push leaves, and a name that comes back ends the
+/// expansion. The words as written are in the list too, because git
+/// ignores an alias with the name of one of its own commands.
+pub(crate) fn git_runs(argv: &[String]) -> GitRuns {
+    let mut call = git_command(argv);
+    let mut calls = Vec::new();
+    let mut shells = Vec::new();
+    let mut names = Vec::new();
+    while let Some(at) = subcommand_at(&call) {
+        let name = call[at].to_ascii_lowercase();
+        let configs = git_configs(&call);
+        let defined = configs.iter().rfind(|(k, _)| alias_name(k) == Some(&name));
+        let Some((_, value)) = defined else {
+            break;
+        };
+        let rest = &call[at + 1..];
+        if let Some(script) = value.strip_prefix('!') {
+            shells.push(alias_line(script, rest));
+            break;
+        }
+        let mut next = call[..at].to_vec();
+        next.extend(shell_words(value));
+        next.extend_from_slice(rest);
+        names.push(name);
+        let sub = subcommand_at(&next).map(|at| next[at].to_ascii_lowercase());
+        if sub.is_none_or(|sub| names.contains(&sub)) {
+            break;
+        }
+        calls.push(std::mem::replace(&mut call, next));
+    }
+    for (key, value) in git_configs(&call) {
+        if GIT_COMMAND_KEYS.contains(&key.as_str()) && !value.is_empty() {
+            shells.push(shell_line(value.trim_start_matches('!')));
+        }
+    }
+    calls.push(call);
+    GitRuns { calls, shells }
 }
 
 /// A refspec or flag on `git push` that deletes a remote ref: `--delete`,
@@ -339,15 +408,12 @@ fn push_delete(rest: &[String]) -> bool {
 
 /// A git call that rewrites or deletes what others may hold: a force
 /// push, a deleted remote ref, `filter-branch`, `filter-repo` and
-/// `update-ref -d`. An alias given with `-c alias.NAME=...` is judged as
-/// what it runs, and so is a `-c` value git runs as a command. Work that
-/// only this checkout holds is `harm::git_lost_work`.
+/// `update-ref -d`. Work that only this checkout holds is
+/// `harm::git_lost_work`.
 pub(crate) enum GitHit {
     /// The push reaches a default branch.
     Deny(&'static str),
     Warn(&'static str),
-    /// What the table says about a string git hands to a shell.
-    Shell(Checked),
 }
 
 pub(crate) fn git_dangerous(argv: &[String]) -> Option<GitHit> {
@@ -361,32 +427,7 @@ pub(crate) fn git_dangerous(argv: &[String]) -> Option<GitHit> {
             GitHit::Warn("git-force-push")
         });
     }
-    let configs = git_configs(argv);
-    for (k, val) in &configs {
-        if val.is_empty() {
-            continue;
-        }
-        if GIT_COMMAND_KEYS.contains(&k.as_str()) {
-            if let Some(hit) = git_shell_value(val.trim_start_matches('!')) {
-                return Some(hit);
-            }
-        }
-    }
     let (sub, rest) = git_subcommand(argv)?;
-    if let Some((_, val)) = configs
-        .iter()
-        .find(|(k, _)| k.strip_prefix("alias.") == Some(&sub.to_ascii_lowercase()))
-    {
-        if let Some(script) = val.strip_prefix('!') {
-            return git_shell_value(script);
-        }
-        let mut expanded = vec!["git".to_string()];
-        expanded.extend(shell_words(val));
-        expanded.extend(rest.iter().cloned());
-        if expanded.get(1).map(String::as_str) != Some(sub) {
-            return git_dangerous(&expanded);
-        }
-    }
     let short = |c: char| {
         rest.iter()
             .any(|a| a.starts_with('-') && !a.starts_with("--") && a[1..].contains(c))
@@ -601,11 +642,47 @@ pub(crate) fn under_tmp(p: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        explicit_push_dests, git_dangerous, is_push_remote_word, push_rewrites_default, GitHit,
+        explicit_push_dests, git_dangerous, git_runs, is_push_remote_word, push_rewrites_default,
+        GitHit,
     };
 
     fn args(xs: &[&str]) -> Vec<String> {
         xs.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// The last definition counts, the global options stay in front, and
+    /// the words behind the alias stay behind it.
+    #[test]
+    fn an_alias_expands_as_git_expands_it() {
+        let runs = git_runs(&args(&[
+            "git",
+            "-C",
+            "dir",
+            "-c",
+            "alias.x=!rm -rf ~",
+            "-c",
+            "alias.X=log -1",
+            "x",
+            "main",
+            "&&",
+            "rm",
+        ]));
+        assert!(runs.shells.is_empty(), "{:?}", runs.shells);
+        let front = "git|-C|dir|-c|alias.x=!rm -rf ~|-c|alias.X=log -1";
+        assert_eq!(
+            runs.calls.iter().map(|c| c.join("|")).collect::<Vec<_>>(),
+            [format!("{front}|x|main"), format!("{front}|log|-1|main")]
+        );
+
+        let runs = git_runs(&args(&["git", "-c", "alias.x=!f", "x", "it's", "b"]));
+        assert_eq!(runs.calls.len(), 1);
+        assert_eq!(
+            runs.shells,
+            [args(&["sh", "-c", "f 'it'\\''s' 'b'", "f", "it's", "b"])]
+        );
+
+        let runs = git_runs(&args(&["git", "-c", "alias.a=b", "-c", "alias.b=a", "a"]));
+        assert_eq!(runs.calls.len(), 2, "{:?}", runs.calls);
     }
 
     #[test]

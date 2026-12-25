@@ -985,6 +985,125 @@ fn an_option_of_a_later_command_is_not_an_option_of_git() {
     assert!(rows.contains("\tgit-force-push\t"), "{rows}");
 }
 
+/// A checkout of its own, with one commit on `branch`.
+fn checkout_on(branch: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("policyd-on-{branch}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for args in [
+        &["init", "-q", "-b", branch][..],
+        &["commit", "-q", "--allow-empty", "-m", "empty"],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "Test User")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test User")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?}");
+    }
+    dir
+}
+
+/// `line` is named `rule`, and has a row in the deny log only when the
+/// rule is one the log records.
+fn assert_named(line: &str, rule: &str) {
+    let (said, rows) = judged(&["sh", "-c", line]);
+    assert_eq!(said, allow_annotation(rule), "{line}");
+    let row = format!("\t{rule}\t");
+    assert_eq!(
+        rows.contains(&row),
+        open::irreversible(rule),
+        "{line}: {rows}"
+    );
+}
+
+/// A `-c` value that only warns does not end the judgment of its call.
+/// The other values and the subcommand are judged as well, and the
+/// strongest hit names the line.
+#[test]
+fn a_config_value_does_not_hide_the_rest_of_its_call() {
+    for (line, rule) in [
+        (
+            "git -c core.pager='sudo less' push origin --delete main",
+            "git-push-delete",
+        ),
+        (
+            "git -c core.pager='sudo less' reset --hard",
+            "git-reset-hard",
+        ),
+        (
+            "git -c core.pager='sudo less' -c core.sshCommand='rm -rf ~' fetch",
+            "rm-rf-outside-tmp",
+        ),
+        (
+            "git -c core.sshCommand='rm -rf ~' reset --hard",
+            "rm-rf-outside-tmp",
+        ),
+    ] {
+        assert_named(line, rule);
+    }
+}
+
+/// An alias given with `-c` is what git makes of it: the last definition,
+/// followed through other aliases, with the words behind it.
+#[test]
+fn an_alias_on_the_line_is_judged_as_what_git_runs() {
+    for (line, rule) in [
+        ("git -c alias.undo='reset --hard' undo", "git-reset-hard"),
+        (
+            "git -c alias.undo='!git reset --hard' undo",
+            "git-reset-hard",
+        ),
+        (
+            "git -c alias.undo.command='reset --hard' undo",
+            "git-reset-hard",
+        ),
+        (
+            "git -c alias.x=status -c alias.x='!rm -rf ~' x",
+            "rm-rf-outside-tmp",
+        ),
+        (
+            "git -c alias.a=b -c alias.b='clean -fd' a",
+            "git-clean-force",
+        ),
+        ("git -c alias.wipe='!rm -rf' wipe ~", "rm-rf-outside-tmp"),
+        ("git -c 'alias.wipe=!rm -rf ~;' wipe", "rm-rf-outside-tmp"),
+        // Git runs its own `push` and ignores the alias.
+        (
+            "git -c alias.push=status push --force origin main",
+            "git-force-push",
+        ),
+    ] {
+        assert_named(line, rule);
+    }
+    for line in [
+        "git -c alias.push='push -f' push origin topic",
+        "git -c alias.a=b -c alias.b=a a",
+    ] {
+        assert_eq!(v(&["sh", "-c", line]), "allow", "{line}");
+    }
+}
+
+/// `-C DIR` stays in front of what an alias expands to. A push that names
+/// no branch is judged by the branch of that checkout.
+#[test]
+fn an_alias_keeps_the_checkout_of_its_call() {
+    for (branch, recorded) in [("main", true), ("topic", false)] {
+        let dir = checkout_on(branch);
+        let checkout = dir.to_str().unwrap();
+        let (said, rows) = judged(&["git", "-C", checkout, "-c", "alias.p=push -f", "p"]);
+        assert_eq!(said, allow_annotation("git-force-push"), "{branch}");
+        assert_eq!(!rows.is_empty(), recorded, "{branch}: {rows}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn a_multi_call_binary_runs_its_applet() {
     assert_eq!(

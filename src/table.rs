@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use super::{
     ask, base_of, brace_expands, command_roots, commands, credential_read, decoded_exec,
-    deletes_a_root_tree, disk, ended_commands, expand_aliases, git_command, git_dangerous, harm,
+    deletes_a_root_tree, disk, ended_commands, expand_aliases, git_dangerous, git_runs, harm,
     inner_commands, inner_commands_expanded, interpreter_rmtree, is_assignment, is_privilege,
     is_redirection, lexical_norm, note_cap_label, open, peel_cd_command_word, phase, piece_base,
     python_pipe, quoted_body, raw_disk, recursive_delete_off_tmp, remote_exec, seat_guard_denial,
@@ -127,11 +127,7 @@ pub(crate) fn host_argv_table_at(argv: &[String], depth: usize, parent: &Scratch
         if let Some(c) = seat_guard_denial(argv, bound.root.as_deref()) {
             return c;
         }
-        return Checked {
-            decision: Decision::Allow,
-            code: PolicyReason::Unspecified,
-            token: Cow::Borrowed("allow"),
-        };
+        return allowed();
     }
     if let Some(c) = crate::agentic::check_agentic(argv) {
         return c;
@@ -378,11 +374,7 @@ fn subst_names_tool(w: &str, name: &str) -> bool {
 fn host_argv_rules(argv: &[String], bound: &Scratch) -> Checked {
     if argv.is_empty() {
         // A file write with no command words is not a shell action.
-        return Checked {
-            decision: Decision::Allow,
-            code: PolicyReason::Unspecified,
-            token: Cow::Borrowed("allow"),
-        };
+        return allowed();
     }
     // A privilege word is a warning. The command after it is judged on
     // its own, so `sudo rm -rf /home` is still the delete.
@@ -433,25 +425,11 @@ fn host_argv_rules(argv: &[String], bound: &Scratch) -> Checked {
     // A command word left as `$g` or `${GIT}` could be git: the git rules
     // read it as git rather than let the variable hide the call.
     if base == "git" || unresolved(base) {
-        let call = git_command(argv);
-        if let Some(hit) = git_dangerous(&call) {
-            match hit {
-                GitHit::Deny(token) => {
-                    return deny_shell(PolicyReason::ShellGitDangerous, token);
-                }
-                GitHit::Warn(token) => notes.push(token.to_string()),
-                GitHit::Shell(inner) if inner.decision != Decision::Allow => return inner,
-                GitHit::Shell(inner) => {
-                    notes.extend(open::noted(&inner.token).map(|(_, rule)| rule.to_string()));
-                }
-            }
-        } else if let Some(token) = harm::git_lost_work(&call) {
-            return Checked {
-                decision: Decision::Prompt,
-                code: PolicyReason::HighRiskPrompt,
-                token: Cow::Borrowed(token),
-            };
+        let hit = git_rules(argv);
+        if hit.decision != Decision::Allow {
+            return hit;
         }
+        notes.extend(open::noted(&hit.token).map(|(_, rule)| rule.to_string()));
     }
     if is_privilege(base) || argv.iter().any(|t| is_privilege(base_of(t))) {
         notes.push("sudo".to_string());
@@ -471,11 +449,38 @@ fn host_argv_rules(argv: &[String], bound: &Scratch) -> Checked {
     if let Some(note) = notes.into_iter().next() {
         return open::warn_checked(&note);
     }
-    Checked {
-        decision: Decision::Allow,
-        code: PolicyReason::Unspecified,
-        token: Cow::Borrowed("allow"),
+    allowed()
+}
+
+/// What one git command meets: its own words, each alias they expand to,
+/// and every shell line git starts for it.
+fn git_rules(argv: &[String]) -> Checked {
+    let runs = git_runs(argv);
+    let mut hit = allowed();
+    for call in &runs.calls {
+        let found = match git_dangerous(call) {
+            Some(GitHit::Deny(token)) => deny_shell(PolicyReason::ShellGitDangerous, token),
+            Some(GitHit::Warn(token)) => open::warn_checked(token),
+            None => match harm::git_lost_work(call) {
+                Some(token) => Checked {
+                    decision: Decision::Prompt,
+                    code: PolicyReason::HighRiskPrompt,
+                    token: Cow::Borrowed(token),
+                },
+                None => continue,
+            },
+        };
+        hit = open::stronger(hit, found);
     }
+    for line in &runs.shells {
+        if open::recorded(&hit) {
+            break;
+        }
+        // Git can run it from another directory, so it is judged with no
+        // work tree.
+        hit = open::stronger(hit, host_argv_table_at(line, 1, &Scratch::default()));
+    }
+    hit
 }
 
 /// The argv after a leading `sudo`, `doas`, `su`, `pkexec`, or `run0`
@@ -531,6 +536,15 @@ fn peel_privilege(argv: &[String]) -> Option<Vec<String>> {
         cur = cur[i..].to_vec();
     }
     saw.then_some(cur)
+}
+
+/// No rule matched.
+fn allowed() -> Checked {
+    Checked {
+        decision: Decision::Allow,
+        code: PolicyReason::Unspecified,
+        token: Cow::Borrowed("allow"),
+    }
 }
 
 fn deny_shell(code: PolicyReason, token: &'static str) -> Checked {

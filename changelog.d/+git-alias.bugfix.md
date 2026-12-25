@@ -1,0 +1,1 @@
+An alias given with `git -c` is judged by every rule, as the command git makes of it. `git -c alias.undo='reset --hard' undo` printed a plain `allow` and is `git-reset-hard`. The last of two definitions counts, an alias that names another one is followed, the words behind a `!` alias are part of its command, and `-C DIR` still says which checkout a push leaves.
