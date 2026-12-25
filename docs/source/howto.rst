@@ -1,8 +1,8 @@
-Check a line from a hook
-========================
+Check a command from a hook
+===========================
 
-The harness hook should call the binary, not the model. Pipe is
-not required; argv after ``--`` is the line.
+A hook calls the program and shows what it prints. The command comes after ``--``, one
+argument a word, or as one word that holds the whole shell line.
 
 .. code:: console
 
@@ -13,11 +13,11 @@ not required; argv after ``--`` is the line.
    $ echo $?
    0
 
-The answer is allow, with the rule and one warning. Exit status is 0.
-The hook can show the warning. It does not block the tool call.
+The exit status is 0 either way, so a hook that only looks at the status never stops a
+command. The fourth field is a sentence for the person or the agent who reads it.
 
-Ask a warning to block
-======================
+Make a warning block
+====================
 
 .. code:: console
 
@@ -27,58 +27,127 @@ Ask a warning to block
    $ echo $?
    2
 
-``block-on-warning true`` in the file ``--config`` names makes a warning
-block. It is off by default. ``git branch -d`` and ``git branch -D`` warn
-as ``git-branch-delete``, and so does every other rule that used to deny.
-``check`` then prints ``deny`` with the same rule and warning, and exits 2.
-``exec`` prints the warning and
-``exec: not run because block-on-warning is on``, and does not run the
-command. ``capnp``, ``check-mail``, and ``check-text`` do not read the line.
-Without that line, a warning stays allow.
-A check that fails open is still allow with the setting on: an
-error, or a missing config file. ``LJOS_POLICYD_DAEMON`` is not read.
+The setting is off without that line. With it, ``check`` prints ``deny`` and exits 2, which
+hooks of coding agents read as a refusal, and ``exec`` prints the warning and does not run
+the command. A check that cannot finish still allows.
 
-Run only if allowed
-===================
+Run a command only after the check
+==================================
 
 .. code:: console
 
    $ ljos-policyd exec -- echo ran
    ran
 
-Same verdict as ``check``. ``exec`` prints a warning on stderr when a rule
-matches, then replaces itself with the named program.
+``exec`` prints a warning on standard error when a rule matches, and then becomes the named
+program, so the exit status is the program's own.
 
-Name a binary that is not on PATH
-=================================
-
-``ljos`` looks at ``POLICYD_BIN`` first, then ``PATH``. Doctor names the
-row either way. Those are the seat's commands. This binary does not
-read ``POLICYD_BIN``.
-
-A missing binary
-================
-
-``ljos doctor`` reports a missing binary, and the line still runs.
-``POLICYD_REQUIRED=1`` makes that report a failure and stops no
-command. The switch belongs to the seat. This binary does not read
-it.
-
-Write pack rules beside the TCB
-===============================
-
-Pack rules are memory. This binary prints a verdict, and that verdict
-is allow, with the rule and a warning when one matches. Edit a pack
-rule only when argv law itself changes.
-Do not write dates, ticket ids, or sitting notes into it.
-
-Emit the Cap'n verdict
+See why a rule matched
 ======================
+
+.. code:: console
+
+   $ ljos-policyd explain -- docker run --privileged alpine
+   decision: warn
+   rule: container-escape
+   category: agentic-containment
+   backend: host table
+   verdict: allow  warn    container-escape: docker --privileged grants host device access privileged container or host-namespace escape in argv: docker --privileged grants host device access
+   rationale: privileged container or host-namespace escape in argv: docker --privileged grants host device access
+   remediation: drop --privileged, host namespaces, and root bind mounts; use least-privilege containers
+   reference: OWASP-ASI02 / ATT&CK-T1611
+   stage unicode-smuggling: clean (no bidi overrides, invisible tags, stego, or raw terminal escapes)
+   stage agentic-containment: hit (docker --privileged grants host device access)
+   stage argv-law: warn (privileged container or host-namespace escape in argv: docker --privileged grants host device access)
+
+``--json`` prints the same as one object, and ``--sarif`` as a report for a code-scanning
+service.
+
+Allow a command of yours
+========================
+
+.. code:: console
+
+   $ ljos-policyd check -- rm -rf /srv/cache
+   allow   warn    rm-rf-outside-tmp   a recursive delete reaches outside /tmp and /var/tmp
+   $ ljos-policyd check --user-allow 'rm -rf /srv/cache*' -- rm -rf /srv/cache
+   allow   user-rule   rm -rf /srv/cache*
+   $ ljos-policyd check --user-allow 'sudo *' -- sudo id
+   allow   warn    sudo    a privilege runner is on the command
+
+The pattern lifts a delete, a push or a read that cannot be undone. A plain warning, such as
+the one for ``sudo``, stays. For a rule that holds in every session, write
+``ljos rule --user PATTERN --verdict allow --why "..."`` at your own terminal: the check then
+prints ``allow`` for the commands it matches and asks nothing else. A runner cannot write one.
+
+Keep two contexts apart
+=======================
+
+A person who works for two employers does not want one of them named in the notes of the
+other. Say which words belong to which, and check a text before it is saved:
+
+.. code:: console
+
+   $ cat contexts.toml
+   [[context]]
+   name = "north-studio"
+   group = "employers"
+   terms = ["Acme Corp", "acme.example"]
+   paths = ["Software/North/"]
+
+   [[context]]
+   name = "south-labs"
+   group = "employers"
+   terms = ["Globex"]
+   paths = ["Software/South/"]
+   $ cat mixed.txt
+   Acme Corp sent the plan.
+   Globex answers on Monday.
+   $ ljos-policyd check-text --config contexts.toml --file mixed.txt
+   deny    context-separation  group=employers contexts=north-studio,south-labs lines=1,2
+   $ echo $?
+   2
+   $ ljos-policyd check-text --config contexts.toml --file south.txt
+   allow
+   $ ljos-policyd check-text --config contexts.toml --file south.txt --path Software/North/plan.org
+   deny    context-separation  group=employers path=north-studio intrudes=south-labs line=1
+   $ echo $?
+   2
+
+``--path`` says where the text will live, so a text that names only the other side is found as
+well. The words themselves are never printed. A commit hook can call this for every staged
+file.
+
+Judge the commands of a deny log again
+======================================
+
+.. code:: console
+
+   $ ljos-policyd replay deny.log
+   was deny    git-force-push  now allow   warn    git-force-push  a force push rewrites a published branch    git push --force origin main
+   1 logged line: 1 still warn, 0 now allow
+   $ ljos-policyd replay /no/such-deny-log
+   replay: /no/such-deny-log: No such file or directory (os error 2)
+   $ echo $?
+   2
+
+Run it after an update, to see which commands of the past weeks the new rules treat
+differently. Without a name it reads the default log.
+
+Read the verdict from a program
+===============================
 
 .. code:: console
 
    $ ljos-policyd capnp -- true | wc -c
    48
 
-The hook still reads the text line from ``check``. Libraries read the
-packed ``PolicyDecision``.
+``capnp`` writes a packed Cap'n Proto ``PolicyDecision``, the message of the phronesis schema. A
+Rust program links the crate and calls ``ljos_policyd::verdict`` in its own process.
+
+Point ljos at the program
+=========================
+
+``ljos`` looks at ``POLICYD_BIN`` and then on ``PATH``, and ``ljos doctor`` says what it found. A
+missing program is a report, and commands still run. ``POLICYD_REQUIRED=1`` makes the report a
+failure of the doctor and still stops no command.

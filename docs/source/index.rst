@@ -55,6 +55,8 @@ The :doc:`tutorial <getting-started>` is the same walk with ``exec`` and ``POLIC
 
    getting-started
    howto
+   rules
    reference
+   mail
    explanation
    seat

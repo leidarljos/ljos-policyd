@@ -72,7 +72,9 @@ The [[file:getting-started.org][tutorial]] is the same walk with =exec= and =POL
 
    getting-started
    howto
+   rules
    reference
+   mail
    explanation
    seat
 #+end_export

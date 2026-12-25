@@ -1,75 +1,64 @@
-Why a binary and not a prompt
-=============================
+Why a program and not a question to a model
+===========================================
 
-A model that is asked "may this run?" will sometimes say yes. The
-gate reads argv. This crate is that process: argv in, a one-line
-verdict out. The harness hook calls it. A Janet pack can name more
-after this verdict.
+A model that is asked "may this run?" sometimes says yes to the wrong command. An agent that
+can talk its way past the check is the case the check is for, and indirect prompt injection
+shows that instructions carried in data change what a model permits (Greshake et al.,
+doi:10.48550/arXiv.2302.12173). So the answer comes from the words of the command and a fixed
+table. The same words get the same answer, on every machine and without a network.
 
-A model cannot be the mediator. An agent that can talk its way past
-the check is the threat, and indirect prompt injection shows that
-instructions carried in data change what a model permits (Greshake et
-al., doi:10.48550/arXiv.2302.12173). Every answer this table prints is
-allow, unless the config asks a warning to block. A matching rule
-adds the rule name and one warning for the caller to show. It does
-not stop the command unless the file ``--config`` names contains
-``block-on-warning true``. This is not a security
-boundary. Saltzer and
-Schroeder would deny when the case is uncertain
-(`Saltzer and Schroeder, 1975 <https://doi.org/10.1109/PROC.1975.9939>`__).
-This table does not. The seat does not either: a command runs when
-this binary is missing.
-
-The first match is the warning
-==============================
-
-The built-in warnings are privilege runners, remote-exec, recursive
-delete off tmp, force-push, and raw disk. A setuid mode is not one of
-them. The list comes from the phronesis argv TCB (Ali Akber Saifee /
-indynull, HaoZeke; MIT). A later pack rule can
-name more. The printed line stays allow, with that rule and one
-warning. ``python -c`` is
-allow: this hook sits on a general agent shell, not a uv-only
-product seat.
-
-Cap'n is the typed verdict
-==========================
-
-``Decision`` / ``PolicyDecision`` / ``checkShell(argv)`` follow phronesis
-``schema/policy.capnp``. The hook still reads a one-line text verdict.
-``ljos-policyd capnp -- argv`` writes the packed message. Seat, model,
-and audio planes stay in phronesis.
-
-A missing binary leaves the line open
-=====================================
-
-A seat without the binary still sits. Doctor names the row. The
-hook and ``ljos policy`` print the line and any pack rule. Setting
-``POLICYD_REQUIRED=1`` makes the doctor row a failure, and the line
-still runs. That switch belongs to the operator.
-
-A check is the argv verdict
-===========================
-
-A Janet file, a comment, a stamp, a ticket id written into a policy
-pack: those are file writes. This crate prints a verdict. Pack
-rules live in packset and are composed by ``ljos policy`` after this
-verdict.
-
-Remember and Prefer stay in packset
-===================================
-
-Remember and Prefer are speech acts in the pack. A deed is a frozen
-product. A ticket is a heading. A claim is a lease. This crate
-answers one question: may this command line run? Mixing that answer
-into a memory store is how a hook starts writing.
-
-Where the seat puts it
+Why a match only warns
 ======================
 
-``ljos doctor`` lists a ``policyd`` row when the binary answers.
-``ljos policy -- argv`` prints the line, then this verdict, then any
-pack rule. ``ljos hook`` is the same answer on the runner's
-PreToolUse path. The public crate is this one.
-``https://leidarljos.github.io`` teaches sitting; this site teaches
-the binary.
+`Saltzer and Schroeder (1975) <https://doi.org/10.1109/PROC.1975.9939>`__ would deny when a case is uncertain. This check does not. It says what
+it saw and leaves the choice to whoever runs the command, because it helps against mistakes
+and is no boundary. The person who wants a stop writes one line, ``block-on-warning true``, and
+a check that cannot finish lets the command run even then.
+
+What it guards against
+======================
+
+It catches honest mistakes: a secret on the command line, a destructive command, a rewrite of
+published history, a write to the agent's own hooks or policy. It is no sandbox against a
+program that hides what it does. It checks a literal path in a redirection, in ``tee``, ``cp``,
+``install`` or ``mv``, and in an ``open`` or ``write`` call of an inline program. A name built by
+concatenation, by ``Path.home()`` or by an interpreter it does not read is outside its sight,
+and so is everything a recipe or a build script runs.
+
+Two tables: the one inside, and phronesis
+=========================================
+
+Every build has the table that :doc:`What each rule matches <rules>` describes. A build that finds
+`phronesis <https://github.com/leidarljos/phronesis>`__ 0.2.5 or later, through ``PHRONESIS_DIR`` or ``pkg-config``, runs that library's
+rule pack as well, on the command and on each command found inside it. The table goes first,
+and its answer stands: the pack is asked about a command the table lets pass, so it can add a
+warning and cannot take one away. The programs of a release are built this way, and
+``ljos doctor`` warns about one that is not.
+
+.. code:: console
+
+   $ # a release
+   $ ljos-policyd version
+   ljos-policyd 0.10.1 (phronesis)
+   $ # a source build without the library
+   $ ljos-policyd version
+   ljos-policyd 0.10.1 (host table)
+
+The library and its default pack are part of the program, which needs no phronesis on the
+machine and keeps no path of the one that built it. On first use it writes the pack under
+``$PHRONESIS_STATE_DIR`` and loads it from there. The default pack knows the classes of the table,
+and also a secret written into the command, as a token in a URL or a header.
+``LJOS_POLICYD_PACK=seat`` loads a larger one, which asks for uv where Python runs and warns about
+``pip``, ``npm``, ``yarn``, ``pnpm``, ``bun`` and ``poetry``. ``PHRONESIS_JANET_PACK`` names a pack of yours
+in place of both.
+
+The dangerous classes, the ``PolicyDecision`` message and the ``checkShell(argv)`` call come from the
+phronesis project (Ali Akber Saifee / indynull, HaoZeke; MIT).
+
+Why this is a crate of its own
+==============================
+
+It answers one question, "may this command line run?", and records nothing but a log of hits.
+What a person said lives in packset, what a piece of work produced in deedar, who works on what
+in claimdag. ``ljos policy`` prints this verdict together with the rules of a seat. Mixing the
+answer into a memory store is how a hook starts writing to one.

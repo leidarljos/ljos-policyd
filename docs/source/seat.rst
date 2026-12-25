@@ -19,5 +19,10 @@ Who agrees, weighted?                         ljos-consensus `consensus <https:/
 May this argv run?                            ljos-policyd   `ljos-policyd <https://leidarljos.github.io/ljos-policyd/>`__
 ============================================= ============== =============================================================
 
+Before each shell command of an agent, the hook of ljos asks in this order: the seat's guard
+over its own files, this program, the rules in the seat's memory (``ljos rule``), and the push
+gate. ``ljos policy -- COMMAND`` prints the combined answer for one command. A missing program is
+no opinion, and the command runs.
+
 ``ljos sitting`` opens: doctor, cards, due, island, recall, timeline, claim.
 ``ljos finish`` closes the session node. Walk: `Sit <https://leidarljos.github.io/docs/sit/>`__ · `First write <https://leidarljos.github.io/docs/start/>`__.
