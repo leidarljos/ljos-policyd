@@ -164,6 +164,7 @@ const TEXT_PROGRAMS: &[&str] = &[
     "printf",
     "pushd",
     "pwd",
+    "read",
     "readonly",
     "realpath",
     "return",
@@ -242,9 +243,13 @@ fn line_answers(ask: Ask) -> bool {
     // The check makes the same walk, and labels the caps it meets.
     let label = CAP_LABEL.with(std::cell::Cell::get);
     let brace = BRACE_OVER.with(std::cell::Cell::get);
+    let texts = TEXTS.with(|s| s.borrow().clone());
     let found = argv.is_empty() || any_command(&argv, 0, ask);
     CAP_LABEL.with(|s| s.set(label));
     BRACE_OVER.with(|s| s.set(brace));
+    // The walk reads a here-document in a group as text, which the answer
+    // may rule out.
+    TEXTS.with(|s| *s.borrow_mut() = texts);
     LINE.with(|s| {
         let mut line = s.borrow_mut();
         line.rereads = rereads;
@@ -388,10 +393,13 @@ fn command_runs_text(cmd: &[&str]) -> bool {
     if head.starts_with('(') || shell_script(run).is_some() {
         return false;
     }
-    if head.contains(['$', '`', '{']) || named_by_path(head) {
+    let b = base_of(head);
+    // An environment links the interpreter as its `bin/python`.
+    let linked = is_python(b) && head.ends_with(&format!("bin/{b}"));
+    if head.contains(['$', '`', '{']) || (named_by_path(head) && !linked) {
         return true;
     }
-    match base_of(head) {
+    match b {
         b if is_python(b) => !python_holds_text(cmd, run),
         "git" => {
             !git_configs(run).is_empty()

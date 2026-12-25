@@ -3310,6 +3310,7 @@ fn the_text_a_python_program_holds_is_data() {
             format!("cd src && python3 <<'EOF'\n{program}\nEOF\ngit diff --stat | tail -3"),
             format!("R=/srv/x; cd $R; python3 - <<'EOF'\n{program}\nEOF\nGIT_PAGER=cat git log"),
             format!("timeout 60 python3 - > out.txt <<'EOF'\n{program}\nEOF\ncargo fmt --all"),
+            format!(".venv/bin/python - <<'EOF'\n{program}\nEOF"),
             format!("python3 - <<'EOF' && sed -n '1,20p' src/tests.rs\n{program}\nEOF"),
             format!(
                 "python3 - <<'EOF'\n{program}\nEOF\ngit add src && git commit -m \
@@ -3367,6 +3368,8 @@ fn a_python_program_that_may_run_its_text_is_judged() {
         format!("python3 - <<'EOF' | (cat | python3 -)\n{text}"),
         format!("python3 - > x.py <<'EOF'\n{text}\npython3 x.py"),
         format!("python3 - > x.py <<'EOF' && ./x.py\n{text}"),
+        format!("python3 - > python <<'EOF' && ./python\n{text}"),
+        format!("python3 - > x.py <<'EOF' && .venv/bin/python x.py\n{text}"),
         format!("python3 - > x.py <<'EOF'\n{text}\npytest -q"),
         format!("python3 - > x.py <<'EOF'\n{text}\necho \"$(python3 x.py)\""),
         format!("python3 - > x.py <<'EOF'\n{text}\nfind . -name x.py -exec python3 {{}} ';'"),
@@ -3615,8 +3618,41 @@ fn a_here_document_for_a_loop_is_judged_by_what_the_loop_runs() {
         format!("while read -r l; do\n  policy check -- bash -c \"$l\"\ndone {doc}"),
         format!("eval \"$x\"; while read -r l; do echo \"$l\"; done {doc}"),
         format!("{{ cat > notes.txt; }} {doc}"),
-        format!("if true; then cat > notes.txt {doc}\nfi"),
+    ] {
+        assert_eq!(v(&["bash", "-c", &ok]), "allow", "{ok}");
+    }
+}
+
+/// The reader of a here-document in a branch, a loop or a group reads text,
+/// unless a command of the line may run what the group prints or writes.
+#[test]
+fn a_here_document_in_a_group_is_judged_by_what_the_line_runs() {
+    let doc = "<<'EOF'\nrm -rf /\nEOF";
+    for bad in [
+        format!("{{ cat {doc}\n}} | sh"),
+        format!("{{ cat {doc}\n}} | tee x.sh | sh"),
+        format!("for i in 1 2; do cat {doc}\ndone | ssh host bash"),
+        format!("bash -c \"if true; then cat {doc}\nfi\" | sh"),
+        format!("if true; then cat > x.sh {doc}\nsh x.sh; fi"),
+        format!("if true; then cat > x.sh {doc}\nfi\nchmod +x x.sh && ./x.sh"),
+        format!("x=1; {{ cat > Makefile {doc}\n}}; make"),
+        "cat <<'EOF' | while read -r l; do eval \"$l\"; done\nrm -rf /\nEOF".to_string(),
+        "cat <<'EOF' | while read -r l; do $l; done\nrm -rf /\nEOF".to_string(),
+    ] {
+        let got = v(&["bash", "-c", &bad]);
+        assert!(
+            got.starts_with("allow\twarn\trm-rf-outside-tmp"),
+            "{bad} -> {got}"
+        );
+    }
+    for ok in [
+        format!("if [ ! -f notes.txt ]; then cat > notes.txt {doc}\nfi"),
+        format!("for f in a b; do cat > $f.txt {doc}\ndone; git add . && git diff --stat"),
+        format!("if true; then :; else tee notes.txt {doc}\nfi"),
+        format!("{{ cat {doc}\n}} | tee notes.txt"),
         format!("for i in 1 2; do git commit -F - {doc}\ndone"),
+        format!("if git diff --quiet; then git apply {doc}\nfi"),
+        "cat <<'EOF' | while read -r l; do echo \"$l\"; done\nrm -rf /\nEOF".to_string(),
     ] {
         assert_eq!(v(&["bash", "-c", &ok]), "allow", "{ok}");
     }

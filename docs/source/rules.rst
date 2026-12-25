@@ -327,9 +327,11 @@ What the table does not read
 - Data. What ``cat``, ``tee``, ``printf`` or ``git commit -F`` writes into a file is text,
   whatever it says. So are a patch for ``apply_patch``, ``patch``, ``git apply`` or
   ``git am``, the body of a ``gh`` or ``glab`` request, and a quoted argument that begins
-  like a redirection. The files that an ``apply_patch`` text names count as written. A
-  here-document whose delimiter has no quotes is still searched for a download handed
-  to a shell and for a ``/dev/tcp`` socket.
+  like a redirection. The files that an ``apply_patch`` text names count as written. In a
+  branch, a loop or a group, a here-document is text only when no command of the line
+  can run it, as ``sh`` does in ``{ cat <<'EOF' ... } | sh``. One there, and one whose
+  delimiter has no quotes, is still searched for a download handed to a shell and for a
+  ``/dev/tcp`` socket.
 - The text a Python program holds. A string, a docstring or a comment that spells a
   command is data when the program runs nothing it says and no other command of the
   line can. A program that calls ``exec`` or imports a module of the project keeps the

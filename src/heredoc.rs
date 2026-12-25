@@ -3,11 +3,11 @@
 
 use super::{
     base_of, braced, commands, git_subcommand, heredoc_at, heredoc_end, heredoc_substitutions,
-    is_apply_patch, is_assignment, is_name, is_redirection, named_by_path, nested_end,
-    operator_word, past_wrappers, patch_header, program_word, quoted_operator, redirection_body,
-    remember_text, shell_script, shell_words, spelled, starts_comment, stdin_interpreter,
-    stdin_runner, unwrap_wrappers, without_redirections, word_may_name_shell, HeredocRaw,
-    HEREDOC_RAW, KEYWORDS, MAX_DEPTH, RUNNERS, SHELLS, WRAPPERS,
+    is_apply_patch, is_assignment, is_name, is_redirection, line_runs_text, named_by_path,
+    nested_end, operator_word, past_wrappers, patch_header, program_word, quoted_operator,
+    redirection_body, remember_text, shell_script, shell_words, spelled, starts_comment,
+    stdin_interpreter, stdin_runner, unwrap_wrappers, without_redirections, word_may_name_shell,
+    HeredocRaw, HEREDOC_RAW, KEYWORDS, MAX_DEPTH, RUNNERS, SHELLS, WRAPPERS,
 };
 
 /// Whether the commands on the line that opened a here-document only
@@ -32,10 +32,10 @@ pub(crate) fn heredoc_read_as_text(line: &[String]) -> bool {
     let lists = if holding.is_empty() { lists } else { holding };
     let mut stages = lists.iter().flat_map(|p| p.split(|w| w == "|"));
     stages.all(|cmd| {
-        let cmd = past_keywords(cmd);
         if cmd.iter().any(opens) && python_reads_stdin(cmd) {
             return true;
         }
+        let cmd = past_keywords(cmd);
         if cmd.is_empty() || feeds_a_command(cmd) {
             return false;
         }
@@ -74,12 +74,17 @@ pub(crate) fn heredoc_read_as_text(line: &[String]) -> bool {
 }
 
 /// `cmd` past the words that open the branch, the loop or the group it is in,
-/// as in `then cat`. A `time` may have a flag and stays.
+/// as in `then cat`. The group may hand the text on, as in
+/// `{ cat <<'EOF' ... } | sh`, so they stay when a command of the line runs
+/// text. A `time` may have a flag and stays.
 fn past_keywords(cmd: &[String]) -> &[String] {
     let front = cmd
         .iter()
         .take_while(|w| *w != "time" && KEYWORDS.contains(&w.as_str()))
         .count();
+    if front > 0 && line_runs_text() {
+        return cmd;
+    }
     &cmd[front..]
 }
 
@@ -582,9 +587,11 @@ pub(crate) fn take_heredoc_bodies(
         return;
     }
     let opener = &out[line_start.min(out.len())..];
-    let text = heredoc_read_as_text(opener) && !group_runs_input(out, opener);
-    let data = heredoc_fed_to_writer(opener);
-    let py_stdin = heredoc_fed_to_python(opener);
+    // On the last line it has no body, and nobody reads it.
+    let read = *i < chars.len();
+    let text = read && heredoc_read_as_text(opener) && !group_runs_input(out, opener);
+    let data = read && heredoc_fed_to_writer(opener);
+    let py_stdin = read && heredoc_fed_to_python(opener);
     // Same reader set as the substitution scan: a shell or any program
     // that does not read the body as plain text. Python stdin bodies are
     // held in HEREDOC_RAW and checked as Python, never split as shell.
