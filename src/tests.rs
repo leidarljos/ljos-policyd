@@ -3587,6 +3587,41 @@ fn a_here_document_ends_where_the_shell_ends_it() {
     }
 }
 
+/// A loop, a branch or a group gives a here-document to the commands in it.
+/// The text is a script when one of them runs what it reads, and data when
+/// they print it, write it or give it to a program.
+#[test]
+fn a_here_document_for_a_loop_is_judged_by_what_the_loop_runs() {
+    let doc = "<<'EOF'\nrm -rf /\nEOF";
+    for bad in [
+        format!("while read -r l; do $l; done {doc}"),
+        format!("while read -r l; do $l; done{doc}"),
+        format!("while IFS= read -r l; do eval \"$l\"; done {doc}"),
+        format!("while read -r l; do\n  bash -c \"${{l}}\"\ndone {doc}"),
+        format!("while read -r; do echo \"$REPLY\"; $REPLY; done {doc}"),
+        format!("{{ sh; }} {doc}"),
+        format!("{{ sh; }}{doc}"),
+        format!("if true; then sh; fi {doc}"),
+        format!("if true; then bash {doc}\nfi"),
+    ] {
+        let got = v(&["bash", "-c", &bad]);
+        assert!(
+            got.starts_with("allow\twarn\trm-rf-outside-tmp"),
+            "{bad} -> {got}"
+        );
+    }
+    for ok in [
+        format!("while read -r l; do echo \"$l\"; done {doc}"),
+        format!("while read -r l; do\n  policy check -- bash -c \"$l\"\ndone {doc}"),
+        format!("eval \"$x\"; while read -r l; do echo \"$l\"; done {doc}"),
+        format!("{{ cat > notes.txt; }} {doc}"),
+        format!("if true; then cat > notes.txt {doc}\nfi"),
+        format!("for i in 1 2; do git commit -F - {doc}\ndone"),
+    ] {
+        assert_eq!(v(&["bash", "-c", &ok]), "allow", "{ok}");
+    }
+}
+
 /// A here-document nothing closes makes the check read to the end of the
 /// script for its delimiter. Thousands of them stay bounded, and the
 /// command after them is judged.

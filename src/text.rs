@@ -303,7 +303,7 @@ fn text_lines(cmds: &[Vec<&str>]) -> Vec<bool> {
 
 /// `cmd` past its assignments and keywords, with how many of those words
 /// are wrappers of the command that runs.
-fn past_wrappers(cmd: &[&str]) -> (Vec<String>, usize) {
+pub(crate) fn past_wrappers(cmd: &[&str]) -> (Vec<String>, usize) {
     let words = operands(cmd);
     let front = (0..words.len())
         .take_while(|&i| is_assignment(words[i]) || keyword_at(&words, i))

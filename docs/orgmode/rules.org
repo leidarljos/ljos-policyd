@@ -370,7 +370,8 @@ and a recursive =chmod= or =chown=, as =shell-dangerous-runner=. The
   =make clean-all= is judged as those two words.
 - Build scripts. =cargo build= runs project code, and the line does not show it.
 - The standard input of a shell. =bash= with no script and =sh -s= print =allow=. A
-  =sh -c= script and a here-document inside it are judged.
+  =sh -c= script, a here-document for a shell and one whose lines a loop runs are
+  judged.
 - Data. What =cat=, =tee=, =printf= or =git commit -F= writes into a file is text,
   whatever it says. So are a patch for =apply_patch=, =patch=, =git apply= or
   =git am=, the body of a =gh= or =glab= request, and a quoted argument that begins

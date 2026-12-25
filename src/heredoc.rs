@@ -2,12 +2,12 @@
 //! bodies.
 
 use super::{
-    base_of, braced, git_subcommand, heredoc_at, heredoc_end, heredoc_substitutions,
-    is_apply_patch, is_assignment, is_redirection, named_by_path, nested_end, operator_word,
-    patch_header, program_word, quoted_operator, redirection_body, remember_text, shell_script,
-    shell_words, spelled, starts_comment, stdin_interpreter, stdin_runner, unwrap_wrappers,
-    without_redirections, word_may_name_shell, HeredocRaw, HEREDOC_RAW, MAX_DEPTH, RUNNERS, SHELLS,
-    WRAPPERS,
+    base_of, braced, commands, git_subcommand, heredoc_at, heredoc_end, heredoc_substitutions,
+    is_apply_patch, is_assignment, is_name, is_redirection, named_by_path, nested_end,
+    operator_word, past_wrappers, patch_header, program_word, quoted_operator, redirection_body,
+    remember_text, shell_script, shell_words, spelled, starts_comment, stdin_interpreter,
+    stdin_runner, unwrap_wrappers, without_redirections, word_may_name_shell, HeredocRaw,
+    HEREDOC_RAW, KEYWORDS, MAX_DEPTH, RUNNERS, SHELLS, WRAPPERS,
 };
 
 /// Whether the commands on the line that opened a here-document only
@@ -32,6 +32,7 @@ pub(crate) fn heredoc_read_as_text(line: &[String]) -> bool {
     let lists = if holding.is_empty() { lists } else { holding };
     let mut stages = lists.iter().flat_map(|p| p.split(|w| w == "|"));
     stages.all(|cmd| {
+        let cmd = past_keywords(cmd);
         if cmd.iter().any(opens) && python_reads_stdin(cmd) {
             return true;
         }
@@ -70,6 +71,83 @@ pub(crate) fn heredoc_read_as_text(line: &[String]) -> bool {
                     | "ssh"
             )
     })
+}
+
+/// `cmd` past the words that open the branch, the loop or the group it is in,
+/// as in `then cat`. A `time` may have a flag and stays.
+fn past_keywords(cmd: &[String]) -> &[String] {
+    let front = cmd
+        .iter()
+        .take_while(|w| *w != "time" && KEYWORDS.contains(&w.as_str()))
+        .count();
+    &cmd[front..]
+}
+
+/// Whether `line`, the last one of `script`, gives its here-document to a
+/// loop, a branch or a group that may run what it reads, as in
+/// `while read -r l; do $l; done <<'EOF'` and `{ sh; } <<'EOF'`.
+fn group_runs_input(script: &[String], line: &[String]) -> bool {
+    const OPENERS: [&str; 7] = ["for", "while", "until", "select", "if", "case", "{"];
+    let closes = |cmd: &[&str]| matches!(cmd[0], "done" | "fi" | "esac" | "}");
+    let reads = |cmd: &[&str]| closes(cmd) && cmd.iter().any(|w| heredoc_operator(w).is_some());
+    if !commands(line).iter().any(|cmd| reads(cmd)) {
+        return false;
+    }
+    let cmds = commands(script);
+    let mut group: Vec<&[&str]> = Vec::new();
+    let mut depth = 0;
+    for cmd in cmds.iter().rev().skip_while(|cmd| !reads(cmd)) {
+        depth += usize::from(closes(cmd));
+        let front = cmd
+            .iter()
+            .take_while(|w| KEYWORDS.contains(w) || OPENERS.contains(w));
+        depth -= front.filter(|w| OPENERS.contains(w)).count().min(depth);
+        group.push(cmd);
+        if depth == 0 {
+            break;
+        }
+    }
+    let names: Vec<&str> = group.iter().flat_map(|cmd| names_read(cmd)).collect();
+    group.iter().any(|cmd| runs_input(cmd, &names))
+}
+
+/// The names a `read` or a `mapfile` fills with what it reads.
+fn names_read<'a>(cmd: &[&'a str]) -> Vec<&'a str> {
+    let mut words = cmd
+        .iter()
+        .copied()
+        .skip_while(|w| KEYWORDS.contains(w) || is_assignment(w));
+    match words.next() {
+        Some("read" | "mapfile" | "readarray") => words
+            .filter(|w| is_name(w))
+            .chain(["REPLY", "MAPFILE"])
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `cmd` may run what its group reads: a shell with no script, a
+/// runner that passes its input on, or a command word, an `eval` or a script
+/// that holds one of the `names` read.
+fn runs_input(cmd: &[&str], names: &[&str]) -> bool {
+    let holds = |w: &String| {
+        let named = |n: &&str| w.contains(&format!("${n}")) || w.contains(&format!("${{{n}"));
+        names.iter().any(named)
+    };
+    let (owned, wrappers) = past_wrappers(cmd);
+    let run = &owned[wrappers..];
+    let Some((head, args)) = run.split_first() else {
+        return false;
+    };
+    let b = base_of(head);
+    holds(head)
+        || stdin_runner(run).is_some()
+        || (b == "eval" && args.iter().any(holds))
+        || (SHELLS.contains(&b)
+            && match shell_script(run) {
+                Some(_) => args.iter().any(holds),
+                None => args.iter().all(|w| w.starts_with('-')),
+            })
 }
 
 /// A shell with no `-c` script runs the here-document body as a shell
@@ -138,6 +216,7 @@ fn heredoc_fed_to_writer(line: &[String]) -> bool {
 }
 
 fn stage_is_file_writer(cmd: &[String]) -> bool {
+    let cmd = past_keywords(cmd);
     if feeds_a_command(cmd) {
         return false;
     }
@@ -503,7 +582,7 @@ pub(crate) fn take_heredoc_bodies(
         return;
     }
     let opener = &out[line_start.min(out.len())..];
-    let text = heredoc_read_as_text(opener);
+    let text = heredoc_read_as_text(opener) && !group_runs_input(out, opener);
     let data = heredoc_fed_to_writer(opener);
     let py_stdin = heredoc_fed_to_python(opener);
     // Same reader set as the substitution scan: a shell or any program
