@@ -7,7 +7,7 @@ use crate::agentic::scan_agentic;
 use crate::open::{self, Context, Token};
 use crate::policy_capnp::Decision;
 use crate::unicode::scan_unicode;
-use crate::{check_with, verdict_with, BACKEND};
+use crate::{check_with_logged, verdict_line, BACKEND};
 
 /// One diagnostic stage evaluated during `explain_argv`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +37,9 @@ pub struct ExplainTrace {
 }
 
 /// Evaluate `argv` under `ctx` and produce a full explainable decision trace.
+///
+/// The command is judged once, and the trace says what that judgment came
+/// to. Nothing runs, so the deny log gets no row.
 #[must_use]
 pub fn explain_argv(argv: &[String], ctx: &Context) -> ExplainTrace {
     let mut stages = Vec::new();
@@ -78,8 +81,8 @@ pub fn explain_argv(argv: &[String], ctx: &Context) -> ExplainTrace {
         });
     }
 
-    let checked = check_with(argv, ctx);
-    let verdict_line = verdict_with(argv, ctx);
+    let checked = check_with_logged(argv, ctx, false);
+    let verdict_line = verdict_line(argv, &checked);
 
     let mut by_person = false;
     let (decision, rule_id, category, rationale, remediation) =
@@ -399,5 +402,38 @@ mod tests {
         let ok = explain_argv(&s(&["git", "status"]), &ctx);
         assert_eq!(ok.decision, "allow");
         assert!(ok.render_sarif().contains("\"results\":[]"));
+    }
+
+    /// An empty directory of one test. This thread reads its rules file
+    /// and writes its deny log there.
+    struct Seat(std::path::PathBuf);
+
+    impl Seat {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("policyd-explain-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            crate::person::set_thread_rules_path(Some(dir.join("rules.json")));
+            crate::set_thread_deny_log(Some(dir.join("deny.log")));
+            Self(dir)
+        }
+    }
+
+    impl Drop for Seat {
+        fn drop(&mut self) {
+            crate::person::set_thread_rules_path(None);
+            crate::set_thread_deny_log(None);
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn explain_leaves_no_row_in_the_deny_log() {
+        let seat = Seat::new("no-row");
+        let trace = explain_argv(&s(&["rm", "-rf", "/srv/x"]), &Context::default());
+        assert_eq!(trace.rule_id, "rm-rf-outside-tmp");
+        let log = std::fs::read_to_string(seat.0.join("deny.log"));
+        assert!(log.is_err(), "{log:?}");
     }
 }

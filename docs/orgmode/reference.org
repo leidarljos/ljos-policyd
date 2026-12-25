@@ -79,7 +79,8 @@ $ echo $?
 
 * What explain prints
 
-=explain= gives the same verdict with what stands behind it.
+=explain= gives the same verdict with what stands behind it. It runs nothing and leaves
+no row in the deny log.
 
 # [[[cog
 # import cog
