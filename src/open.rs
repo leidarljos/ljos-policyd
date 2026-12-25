@@ -677,8 +677,7 @@ pub fn rules() -> &'static [Rule] {
     RULES
 }
 
-/// The one line a caller shows for `name`. The words are the rule the
-/// README already states, shortened to a single line.
+/// The one line a caller shows for `name`.
 fn sentence_for(name: &str) -> &'static str {
     RULES
         .binary_search_by(|rule| rule.name.cmp(name))
