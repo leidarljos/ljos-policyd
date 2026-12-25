@@ -3,9 +3,10 @@
 
 use super::{
     base_of, braced, git_subcommand, heredoc_at, heredoc_substitutions, is_assignment,
-    is_redirection, program_word, quote_aware_words, redirection_body, shell_script, shell_words,
-    spelled, stdin_interpreter, stdin_runner, unwrap_wrappers, without_redirections,
-    word_may_name_shell, HEREDOC_RAW, RUNNERS, SHELLS, WRAPPERS,
+    is_redirection, operator_word, program_word, quote_aware_words, quoted_operator,
+    redirection_body, shell_script, shell_words, spelled, stdin_interpreter, stdin_runner,
+    unwrap_wrappers, without_redirections, word_may_name_shell, HEREDOC_RAW, RUNNERS, SHELLS,
+    WRAPPERS,
 };
 
 /// Whether the commands on the line that opened a here-document only
@@ -180,7 +181,10 @@ fn git_commit_message(cmd: &[String]) -> bool {
 fn file_redirect(cmd: &[String]) -> bool {
     cmd.iter().any(|w| {
         let body = redirection_body(w);
-        body.starts_with('>') && !body.starts_with(">&") && !body.starts_with(">(")
+        body.starts_with('>')
+            && !body.starts_with(">&")
+            && !body.starts_with(">(")
+            && is_redirection(w)
     })
 }
 
@@ -350,10 +354,12 @@ pub(crate) fn sftp_batch_lines(body: &str) -> String {
 }
 
 /// The delimiter `<<` / `<<-` names, and whether a leading tab is
-/// stripped (`<<-`). An empty name is the next word.
+/// stripped (`<<-`). An empty name is the next word. A quoted `'<<EOF'`
+/// opens no here-document, whoever reads that argument later: the lines
+/// after it are commands of this shell.
 pub(crate) fn heredoc_operator(w: &str) -> Option<(String, bool)> {
     let rest = w.strip_prefix("<<")?;
-    if rest.starts_with('<') {
+    if rest.starts_with('<') || quoted_operator(w) {
         return None;
     }
     let tabs = rest.starts_with('-');
@@ -519,6 +525,7 @@ pub(crate) fn take_heredoc_bodies(
                 for line in body.lines().map(str::trim).filter(|l| !l.is_empty()) {
                     spelled(line, true);
                     braced(line, false);
+                    operator_word(line, true);
                     words.push(line.to_string());
                     words.push(";".to_string());
                 }

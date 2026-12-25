@@ -477,7 +477,7 @@ pub(crate) fn shell_stdin(run: &[String]) -> Option<(Fed<'_>, bool)> {
 
 /// Commands that hand their stdin to a command they run elsewhere: in a
 /// container, a namespace, another root, a unit or another host.
-const STDIN_RUNNERS: &[&str] = &[
+pub(crate) const STDIN_RUNNERS: &[&str] = &[
     "docker",
     "podman",
     "nerdctl",

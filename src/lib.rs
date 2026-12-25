@@ -41,6 +41,7 @@ mod seat;
 mod shells;
 mod subst;
 mod table;
+mod text;
 pub mod unicode;
 mod words;
 mod wrappers;
@@ -87,6 +88,7 @@ use seat::*;
 use shells::*;
 use subst::*;
 use table::*;
+use text::*;
 use words::*;
 use wrappers::*;
 use writes::*;
@@ -262,6 +264,9 @@ fn check_with_logged(argv: &[String], ctx: &open::Context, log: bool) -> Checked
         Ok(false) => {}
     }
     let checked = open::bounded(|| {
+        // The words of the line are read before it is split, so what the
+        // last line quoted must not answer for them.
+        forget_operators();
         let owned = elide_c_scripts(shell.as_ref());
         let cwd = std::env::current_dir().unwrap_or_default();
         SPELLED.with(|s| s.borrow_mut().clear());
@@ -275,6 +280,8 @@ fn check_with_logged(argv: &[String], ctx: &open::Context, log: bool) -> Checked
         let raw = check_shell_in(&owned, &cwd);
         open::publish(&owned, raw, ctx)
     });
+    // A word judged outside a check has no line that says what quoted it.
+    forget_line();
     if log && checked.decision == Decision::Deny {
         let wrote = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             log_deny(argv, checked.token.as_ref())
@@ -322,6 +329,14 @@ thread_local! {
     /// passed as it is. Bash brace-expands only a word with a bare `{`.
     static BRACED: std::cell::RefCell<std::collections::HashMap<String, bool>> =
         std::cell::RefCell::default();
+    /// Each word of the argv, or that [`shell_words`] made during a
+    /// check, that begins like a redirection or a here-document (`>x`,
+    /// `2>>`, `<<EOF`), and whether that operator stood in quotes in
+    /// every place the word was split from. The shell passes such a word
+    /// on as an argument and opens nothing for it. An argv word shows no
+    /// quotes, so it counts as bare.
+    static OPERATORS: std::cell::RefCell<std::collections::HashMap<String, bool>> =
+        std::cell::RefCell::default();
     /// Set when a cap stops the walk. Applied once the check has a plain
     /// allow, so a real hit is not replaced by the label.
     static CAP_LABEL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
@@ -333,14 +348,43 @@ thread_local! {
 /// A here-document body as [`HEREDOC_RAW`] keeps it.
 type HeredocRaw = (String, Vec<String>, bool, String);
 
-/// Forget the here-documents and braces of the last check on this
-/// thread, and take each word of `argv` as passed.
+/// Forget the here-documents, braces and operators of the last check on
+/// this thread, and take each word of `argv` as passed.
 fn start_line(argv: &[String]) {
     HEREDOC_RAW.with(|s| s.borrow_mut().clear());
     BRACED.with(|s| s.borrow_mut().clear());
+    forget_operators();
+    remember_line(argv);
     for w in argv {
         braced(w, false);
+        operator_word(w, false);
     }
+}
+
+fn forget_operators() {
+    OPERATORS.with(|s| s.borrow_mut().clear());
+}
+
+/// Record a word that begins like a redirection, and whether its operator
+/// stood in quotes where the word was split from.
+fn operator_word(w: &str, quoted: bool) {
+    if !redirection_body(w).starts_with(['<', '>']) {
+        return;
+    }
+    OPERATORS.with(|s| {
+        let mut s = s.borrow_mut();
+        let was = s.get(w).copied();
+        if was != Some(false) && was != Some(quoted) {
+            s.insert(w.to_string(), quoted);
+            bump_spell_gen();
+        }
+    });
+}
+
+/// Whether the operator `w` begins with stood in quotes in every place of
+/// the line that has this word.
+fn quoted_operator(w: &str) -> bool {
+    OPERATORS.with(|s| s.borrow().get(w).copied().unwrap_or(false))
 }
 
 fn braced(w: &str, bare: bool) {

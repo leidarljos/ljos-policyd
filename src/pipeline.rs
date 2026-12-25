@@ -2,7 +2,7 @@
 
 #[cfg(doc)]
 use super::{remote_exec, shell_words};
-use super::{unwrap_wrappers, word_fetches};
+use super::{text_operator, unwrap_wrappers, word_fetches};
 
 pub(crate) fn base_of(tok: &str) -> &str {
     tok.rsplit('/').next().unwrap_or(tok)
@@ -358,9 +358,10 @@ pub(crate) fn ended_commands(argv: &[String]) -> Vec<(Vec<&str>, &str)> {
     out
 }
 
+/// Whether `a` is a redirection the shell opens. A word whose operator
+/// stands in quotes is an argument.
 pub(crate) fn is_redirection(a: &str) -> bool {
-    let rest = redirection_body(a);
-    rest.starts_with('>') || rest.starts_with('<')
+    redirection_body(a).starts_with(['>', '<']) && !text_operator(a)
 }
 
 /// The redirection word `a` past the descriptor in front of its

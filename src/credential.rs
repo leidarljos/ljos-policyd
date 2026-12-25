@@ -94,7 +94,7 @@ pub(crate) fn credential_read(argv: &[String]) -> CredRead {
         let mut words = cmd.iter().copied().peekable();
         while let Some(w) = words.next() {
             let body = redirection_body(w);
-            if body.starts_with("<(") || body.starts_with(">(") {
+            if body.starts_with("<(") || body.starts_with(">(") || !is_redirection(w) {
                 continue;
             }
             if body.starts_with('<') && !body.starts_with("<<") {

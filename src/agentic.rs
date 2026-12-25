@@ -57,7 +57,7 @@ fn mentions_dev_socket(text: &str) -> bool {
 /// Heredocs and here-strings are not socket opens.
 fn redirection_socket(word: &str) -> Option<Option<&str>> {
     let body = redirection_body(word);
-    if body.starts_with("<<") || !(body.starts_with('<') || body.starts_with('>')) {
+    if body.starts_with("<<") || !is_redirection(word) {
         return None;
     }
     let target = body.trim_start_matches(['<', '>', '&', '|']);

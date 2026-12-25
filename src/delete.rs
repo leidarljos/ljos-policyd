@@ -4,8 +4,8 @@
 use super::{
     base_of, command_parts, command_sets_ifs, commands, harm, inline_program, interpreter_flag,
     is_assignment, is_name, is_redirection, lexical_norm, opaque_bound, path_in_work, phase,
-    python_heredoc_body, quoted_strings, shell_words, shown_temp_reads, temp_fed_marks, under_tmp,
-    unquote,
+    python_heredoc_body, quoted_strings, shell_words, shown_temp_reads, temp_fed_marks,
+    text_operator, under_tmp, unquote,
 };
 
 /// An inline program that deletes a tree recursively outside `/tmp`:
@@ -711,11 +711,11 @@ fn block_device(path: &str) -> bool {
 }
 
 /// A redirection on the line that writes to a block device: `> /dev/sda`,
-/// `>/dev/sda`, `1>> /dev/nvme0n1`.
+/// `>/dev/sda`, `1>> /dev/nvme0n1`. A quoted one is an argument.
 pub(crate) fn writes_block_device(argv: &[String]) -> bool {
     argv.iter().enumerate().any(|(i, a)| {
         let rest = a.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&');
-        let Some(target) = rest.strip_prefix('>') else {
+        let Some(target) = rest.strip_prefix('>').filter(|_| !text_operator(a)) else {
             return false;
         };
         let target = target.trim_start_matches(['>', '|']);

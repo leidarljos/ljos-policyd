@@ -2,8 +2,8 @@
 
 use super::{
     bare_brace_word, braced, closed_word, heredoc_name, heredoc_operator, is_name, mark_brace_over,
-    nested_end, note_cap_label, opens_nested, phase, spelled, take_brace_over, take_heredoc_bodies,
-    EXPANDS,
+    nested_end, note_cap_label, opens_nested, operator_word, phase, redirection_body, spelled,
+    take_brace_over, take_heredoc_bodies, EXPANDS,
 };
 
 /// Alternatives built while recognizing one brace.
@@ -320,6 +320,43 @@ fn pure_param(w: &str) -> bool {
     is_name(rest)
 }
 
+/// Where the `<` and `>` outside quotes stand in the word being read. A
+/// quoted or escaped one is a character of the word, and the shell opens
+/// nothing for it.
+#[derive(Default)]
+struct Operators {
+    /// Where the first one stands, and where the run it starts ends.
+    first: Option<(usize, usize)>,
+    /// Where the last one ends.
+    end: usize,
+}
+
+impl Operators {
+    /// A bare `<` or `>` is about to stand at `at`.
+    fn note(&mut self, at: usize) {
+        self.end = at + 1;
+        match &mut self.first {
+            None => self.first = Some((at, at + 1)),
+            Some((_, end)) if *end == at => *end = at + 1,
+            Some(_) => {}
+        }
+    }
+
+    /// Whether the word so far ends in a bare one.
+    fn just_closed(&self, word: &str) -> bool {
+        self.first.is_some() && self.end == word.len()
+    }
+
+    /// How many of the characters that make `word` a redirection, past
+    /// its descriptor, are bare. None makes it an argument.
+    fn leading(&self, word: &str) -> usize {
+        let at = word.len() - redirection_body(word).len();
+        self.first
+            .filter(|(start, _)| *start == at)
+            .map_or(0, |(start, end)| end - start)
+    }
+}
+
 /// A script split into words the way a shell would: quotes group, a
 /// backslash escapes the next character outside single quotes, a
 /// backslash and the newline after it drop out, a `#` that starts a word
@@ -353,6 +390,7 @@ pub(crate) fn shell_words(script: &str) -> Vec<String> {
     // The word has a quote or a backslash in it, as a here-document
     // delimiter that turns expansion off in its body does.
     let mut quoted = false;
+    let mut operators = Operators::default();
     // Where the words of the line now being read start.
     let mut line_start = 0;
     while i < chars.len() {
@@ -363,6 +401,9 @@ pub(crate) fn shell_words(script: &str) -> Vec<String> {
                 // A substitution or subshell is one piece of its word; its
                 // body is read on its own by `script_lines`.
                 let end = nested_end(&chars, i - 1);
+                if matches!(c, '<' | '>') {
+                    operators.note(cur.len());
+                }
                 cur.extend(&chars[i - 1..end]);
                 word = true;
                 bare = true;
@@ -413,7 +454,7 @@ pub(crate) fn shell_words(script: &str) -> Vec<String> {
             }
             '&' if !single
                 && !double
-                && ((word && cur.ends_with(['>', '<']))
+                && ((word && operators.just_closed(&cur))
                     || (!word && chars.get(i) == Some(&'>'))) =>
             {
                 cur.push('&');
@@ -457,6 +498,7 @@ pub(crate) fn shell_words(script: &str) -> Vec<String> {
                         finish_word(
                             std::mem::take(&mut cur),
                             std::mem::take(&mut quoted),
+                            &std::mem::take(&mut operators),
                             &mut out,
                             &mut pending,
                             &mut want_delim,
@@ -473,6 +515,7 @@ pub(crate) fn shell_words(script: &str) -> Vec<String> {
                     finish_word(
                         std::mem::take(&mut cur),
                         std::mem::take(&mut quoted),
+                        &std::mem::take(&mut operators),
                         &mut out,
                         &mut pending,
                         &mut want_delim,
@@ -504,6 +547,9 @@ pub(crate) fn shell_words(script: &str) -> Vec<String> {
                     bare = true;
                 }
                 bare_brace |= c == '{' && !single && !double;
+                if matches!(c, '<' | '>') && !single && !double {
+                    operators.note(cur.len());
+                }
                 cur.push(c);
                 word = true;
             }
@@ -512,7 +558,14 @@ pub(crate) fn shell_words(script: &str) -> Vec<String> {
     if word {
         spelled(&cur, !bare);
         braced(&cur, bare_brace);
-        finish_word(cur, quoted, &mut out, &mut pending, &mut want_delim);
+        finish_word(
+            cur,
+            quoted,
+            &operators,
+            &mut out,
+            &mut pending,
+            &mut want_delim,
+        );
     }
     take_heredoc_bodies(&chars, &mut i, &mut out, &mut pending, line_start);
     out
@@ -520,14 +573,18 @@ pub(crate) fn shell_words(script: &str) -> Vec<String> {
 
 /// Record a finished word, and a here-document it opens. `<<WORD` names
 /// the delimiter. `<<` and `<<-` alone take the next word as the name.
-/// `quoted` is whether the word had a quote or a backslash in it.
+/// `quoted` is whether the word had a quote or a backslash in it. A `<<`
+/// that stood in quotes opens nothing: the next line is a command.
 fn finish_word(
     w: String,
     quoted: bool,
+    operators: &Operators,
     out: &mut Vec<String>,
     pending: &mut std::collections::VecDeque<(String, bool, bool)>,
     want_delim: &mut Option<bool>,
 ) {
+    let bare = operators.leading(&w);
+    operator_word(&w, bare == 0);
     let w = closed_word(w);
     if let Some(tabs) = want_delim.take() {
         let name = heredoc_name(&w);
@@ -535,7 +592,7 @@ fn finish_word(
         out.push(w);
         return;
     }
-    if let Some((delim, tabs)) = heredoc_operator(&w) {
+    if let Some((delim, tabs)) = heredoc_operator(&w).filter(|_| bare >= 2) {
         if delim.is_empty() {
             *want_delim = Some(tabs);
         } else {

@@ -1,7 +1,7 @@
 //! The files a command writes: archives, patches, in-place edits, copies,
 //! redirections, and inline programs.
 
-use super::{bare_words, base_of, command_at, quoted_strings, saved_name};
+use super::{bare_words, base_of, command_at, quoted_strings, saved_name, text_operator};
 
 /// Paths a `tar` extract writes into, or the archive a `tar -c` creates.
 /// A named member is joined onto the `-C` directory in effect for it.
@@ -1209,11 +1209,15 @@ fn program_literals(code: &str) -> Vec<String> {
 
 /// The file a stdout redirection writes: `> i.sh`, `>i.sh`, `>>i.sh`,
 /// `2> i.sh`, `>|i.sh`, and `>&i.sh`, which writes stdout and stderr
-/// there. `>&1`, `2>&1` and `>&-` duplicate or close a descriptor.
+/// there. `>&1`, `2>&1` and `>&-` duplicate or close a descriptor. A
+/// quoted `'> i.sh'` is an argument and writes nothing.
 pub(crate) fn output_target<'a>(word: &'a str, next: Option<&'a str>) -> Option<(&'a str, bool)> {
     let fd = |t: &str| t == "-" || (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()));
     let rest = word.trim_start_matches(|c: char| c.is_ascii_digit());
     let rest = rest.strip_prefix("&>").or_else(|| rest.strip_prefix('>'))?;
+    if text_operator(word) {
+        return None;
+    }
     if let Some(dup) = rest.strip_prefix('&') {
         if dup.is_empty() {
             let target = next.filter(|t| !fd(t) && !matches!(*t, "|" | ">" | ">>"))?;
