@@ -29,7 +29,7 @@ Nothing is configured. The built-in warnings are the whole trusted computing bas
 
 * 2. See a warning
 
-The first matching rule is the warning. The answer is allow. The rule
+A line that matches a rule gets a warning. The answer is allow. The rule
 is a short token after =warn= (=sudo=, =curl-pipe-shell=,
 =git-force-push=, =raw-disk=, and more), then one line
 a caller can show. The typed form is a Cap'n =PolicyDecision= with

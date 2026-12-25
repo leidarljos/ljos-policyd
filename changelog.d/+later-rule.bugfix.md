@@ -1,0 +1,1 @@
+A warning no longer hides a later command of the same line whose hit goes to the deny log. `git reset --hard HEAD~1 && git push --force origin main` was `git-reset-hard` and left no row. It is `git-force-push` with a row. The same holds behind a `git -c` value, a privileged container, a `wc -c` of a credential file and every other rule without a row of its own.

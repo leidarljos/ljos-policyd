@@ -133,6 +133,9 @@ pub(crate) struct Scratch {
     /// An `xargs -I` mark whose shown inputs are all under `/tmp`. The
     /// pack still sees the mark, and its older rule refuses that word.
     pub(crate) fed_marks: Vec<String>,
+    /// Credential paths whose size the line prints. That count covers a
+    /// `head -c` of at most 4 bytes of the same path.
+    pub(crate) counted: Vec<String>,
 }
 
 impl Scratch {

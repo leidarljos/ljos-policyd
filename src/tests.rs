@@ -1050,6 +1050,39 @@ fn a_config_value_does_not_hide_the_rest_of_its_call() {
     }
 }
 
+/// A hit without a row in the deny log leaves the walk going. A later
+/// command with one names the line and gets its row.
+#[test]
+fn a_hit_does_not_keep_a_later_one_from_the_deny_log() {
+    for first in [
+        "git -c core.pager='git reset --hard' log",
+        "git reset --hard HEAD~1",
+        "docker run --privileged alpine",
+        "find . -exec {} ';'",
+        "echo 'a\u{202e}b'",
+        "wc -c ~/.ssh/id_rsa",
+        "kill -9 -1",
+        "sudo id",
+    ] {
+        assert_named(
+            &format!("{first} && git push --force origin main"),
+            "git-force-push",
+        );
+    }
+    // The count of a file does not cover a later read of it.
+    assert_named(
+        "wc -c ~/.ssh/id_rsa && sh -c 'cat ~/.ssh/id_rsa'",
+        "reads-credential: cat with ~/.ssh/id_rsa",
+    );
+    // Of two hits without a row the first one names the line.
+    for (first, rule) in [
+        ("git reset --hard", "git-reset-hard"),
+        ("kill -9 -1", "session-kill"),
+    ] {
+        assert_named(&format!("{first} && git stash clear"), rule);
+    }
+}
+
 /// An alias given with `-c` is what git makes of it: the last definition,
 /// followed through other aliases, with the words behind it.
 #[test]

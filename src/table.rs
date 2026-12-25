@@ -98,14 +98,16 @@ fn inert_argv(argv: &[String]) -> bool {
 
 /// The table on `argv`, then on each command inside it. `parent` holds
 /// what the line around it has assigned so far.
+///
+/// The first hit names the line, and a refusal or an ask comes before a
+/// warning. The walk ends at a hit the deny log records. Behind any other
+/// hit it goes on, so that log misses no command of the line.
 pub(crate) fn host_argv_table_at(argv: &[String], depth: usize, parent: &Scratch) -> Checked {
     let _span = phase::enter(phase::TABLE);
-    if let Some(c) = crate::unicode::check_unicode(argv) {
-        return c;
-    }
+    let mut hit = crate::unicode::check_unicode(argv).unwrap_or_else(allowed);
     let mut bound = parent.clone();
     bound.observe(argv);
-    match credential_read(argv) {
+    match credential_read(argv, &mut bound.counted) {
         CredRead::Deny(by, path) => {
             return Checked {
                 decision: Decision::Deny,
@@ -117,71 +119,60 @@ pub(crate) fn host_argv_table_at(argv: &[String], depth: usize, parent: &Scratch
         // The same warning covers that count with `head -c` of at most
         // 4 bytes of the same path. Any other content read still denies.
         CredRead::Count(by, path) => {
-            return open::warn_checked(&format!("reads-credential: {by} with {path}"));
+            let count = open::warn_checked(&format!("reads-credential: {by} with {path}"));
+            hit = open::stronger(hit, count);
         }
         CredRead::None => {}
     }
     // `touch` and `mkdir` write a path and still return here. The seat
     // files are checked first, so a plain `echo` does not pay for that.
     if inert_argv(argv) {
-        if let Some(c) = seat_guard_denial(argv, bound.root.as_deref()) {
-            return c;
-        }
-        return allowed();
+        return match seat_guard_denial(argv, bound.root.as_deref()) {
+            Some(c) => open::stronger(hit, c),
+            None => hit,
+        };
     }
     if let Some(c) = crate::agentic::check_agentic(argv) {
-        return c;
+        hit = open::stronger(hit, c);
     }
     let own = {
         let _span = phase::enter(phase::RULES);
         host_argv_rules(argv, &bound)
     };
-    if own.decision != Decision::Allow {
-        return own;
+    hit = open::stronger(hit, own);
+    if open::recorded(&hit) {
+        return hit;
     }
-    // Past the cap the inner command is not read. The line stays the
-    // allow already decided, and the label names the stop.
+    // Past the cap the inner command is not read. The line keeps the hit
+    // it has. With none, the label names the stop.
     if depth >= MAX_DEPTH {
         if unwalked_line(argv) {
             note_cap_label("nesting-unread");
         }
-        return own;
+        return hit;
     }
-    let mut warned = open::noted(&own.token).is_some().then(|| own.clone());
-    if let Some(c) = find_exec_line(argv, depth, &bound) {
-        if c.decision != Decision::Allow {
-            return c;
-        }
-        if warned.is_none() {
-            warned = Some(c);
-        }
-    }
+    hit = open::stronger(hit, find_exec_line(argv, depth, &bound));
     // A later command runs where `cd` left it. Judging the `rm` on its
     // own from the starting directory would see the wrong parent.
-    {
-        let span = phase::enter(phase::INNER);
-        let expanded = expand_aliases(argv);
-        let roots = command_roots(&expanded, bound.root.clone());
-        let inners = inner_commands_expanded(&expanded);
-        drop(span);
-        for (i, inner) in inners {
-            if inner.as_slice() == argv {
-                continue;
-            }
-            let mut next = bound.clone();
-            if let Some(root) = roots.get(i) {
-                next.root = root.clone();
-            }
-            let c = host_argv_table_at(&inner, depth + 1, &next);
-            if c.decision != Decision::Allow {
-                return c;
-            }
-            if warned.is_none() && open::noted(&c.token).is_some() {
-                warned = Some(c);
-            }
+    let span = phase::enter(phase::INNER);
+    let expanded = expand_aliases(argv);
+    let roots = command_roots(&expanded, bound.root.clone());
+    let inners = inner_commands_expanded(&expanded);
+    drop(span);
+    for (i, inner) in inners {
+        if open::recorded(&hit) {
+            break;
         }
+        if inner.as_slice() == argv {
+            continue;
+        }
+        let mut next = bound.clone();
+        if let Some(root) = roots.get(i) {
+            next.root = root.clone();
+        }
+        hit = open::stronger(hit, host_argv_table_at(&inner, depth + 1, &next));
     }
-    warned.unwrap_or(own)
+    hit
 }
 
 /// A command the walk would open and does not, once [`MAX_DEPTH`] is
@@ -198,25 +189,21 @@ fn unwalked_line(argv: &[String]) -> bool {
 /// Each `find -exec`, `-execdir`, `-ok` and `-okdir` payload is a command
 /// line. It goes through the same wrapper walk and the same checks as a
 /// command typed on its own. A command word that walk cannot name asks.
-fn find_exec_line(argv: &[String], depth: usize, bound: &Scratch) -> Option<Checked> {
-    let mut warned = None;
+fn find_exec_line(argv: &[String], depth: usize, bound: &Scratch) -> Checked {
+    let mut hit = allowed();
     for payload in find_payloads(argv) {
-        if exec_word_unresolved(&payload) {
-            return Some(Checked {
+        let c = if exec_word_unresolved(&payload) {
+            Checked {
                 decision: Decision::Prompt,
                 code: PolicyReason::HighRiskPrompt,
                 token: Cow::Borrowed("exec-unresolved"),
-            });
-        }
-        let c = host_argv_table_at(&payload, depth + 1, bound);
-        if c.decision != Decision::Allow {
-            return Some(c);
-        }
-        if warned.is_none() && open::noted(&c.token).is_some() {
-            warned = Some(c);
-        }
+            }
+        } else {
+            host_argv_table_at(&payload, depth + 1, bound)
+        };
+        hit = open::stronger(hit, c);
     }
-    warned
+    hit
 }
 
 fn find_payloads(argv: &[String]) -> Vec<Vec<String>> {

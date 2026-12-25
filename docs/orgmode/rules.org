@@ -3,8 +3,9 @@
 #+options: toc:nil num:nil
 
 A match prints =allow=, =warn=, the rule and one sentence, and the command may
-still run. A line names one rule: the first that matches. The commands below ran
-through this binary, and what it printed follows each one.
+still run. A line names one rule: the first that matches, or a later one whose hit
+goes to the deny log. The commands below ran through this binary, and what it
+printed follows each one.
 
 * Another user's rights
 

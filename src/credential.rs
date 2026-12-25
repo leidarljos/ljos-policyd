@@ -78,7 +78,9 @@ enum HeadBytes {
 /// A credential path the line reads, with what reads it: a file reader's
 /// word, an input redirect, or a string an inline perl, ruby or node
 /// program spells. Python, perl, ruby and node inline text that names a credential path asks.
-pub(crate) fn credential_read(argv: &[String]) -> CredRead {
+/// `counted` holds the paths the line around `argv` counts, and gets those
+/// that `argv` counts.
+pub(crate) fn credential_read(argv: &[String], counted: &mut Vec<String>) -> CredRead {
     let named = |w: &str| credential_named(w).then(|| w.to_string());
     let mut counts: Vec<(String, String)> = Vec::new();
     let mut prefixes: Vec<(String, String, u64)> = Vec::new();
@@ -152,11 +154,9 @@ pub(crate) fn credential_read(argv: &[String]) -> CredRead {
     if let Some((by, path)) = deny {
         return CredRead::Deny(by, path);
     }
+    counted.extend(counts.iter().map(|(_, path)| path.clone()));
     for (by, path, n) in prefixes {
-        let counted = counts
-            .iter()
-            .any(|(_, counted)| same_cred_path(counted, &path));
-        if n > 4 || !counted {
+        if n > 4 || !counted.iter().any(|c| same_cred_path(c, &path)) {
             return CredRead::Deny(by, path);
         }
     }
