@@ -17,7 +17,7 @@ fi
 mkdir -p "${cache}"
 if [[ ! -x "${cache}/resvg" ]]; then
   tmp="$(mktemp)"
-  curl -fsSL -o "${tmp}" "${url}"
+  curl -fsSL --retry 5 -o "${tmp}" "${url}"
   echo "${sha}  ${tmp}" | sha256sum -c -
   tar -C "${cache}" -xzf "${tmp}"
   rm -f "${tmp}"
