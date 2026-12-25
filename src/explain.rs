@@ -4,7 +4,7 @@
 //! `ljos-policyd explain [--json|--sarif] -- argv...` works in any build.
 
 use crate::agentic::scan_agentic;
-use crate::open::{self, Context};
+use crate::open::{self, Context, Token};
 use crate::policy_capnp::Decision;
 use crate::unicode::scan_unicode;
 use crate::{check_with, verdict_with, BACKEND};
@@ -26,6 +26,9 @@ pub struct ExplainTrace {
     pub decision: &'static str,
     pub verdict_line: String,
     pub rule_id: String,
+    /// Whether a terminal, sshd or tmux is among this process's parents.
+    /// Told apart only when a rule matches.
+    pub by_person: bool,
     pub category: &'static str,
     pub owasp_ref: Option<String>,
     pub rationale: String,
@@ -78,10 +81,13 @@ pub fn explain_argv(argv: &[String], ctx: &Context) -> ExplainTrace {
     let checked = check_with(argv, ctx);
     let verdict_line = verdict_with(argv, ctx);
 
+    let mut by_person = false;
     let (decision, rule_id, category, rationale, remediation) =
         if let Some(hit) = verdict_line.strip_prefix("allow\twarn\t") {
             let (tok, msg) = hit.split_once('\t').unwrap_or((hit, ""));
-            let rule = tok.split(": ").next().unwrap_or(tok).trim().to_string();
+            let token = Token::read(tok);
+            by_person = token.by_person;
+            let rule = token.rule.to_string();
             let cat = categorize_rule(&rule);
             let rem = remediation_for(&rule).to_string();
             stages.push(StageTrace {
@@ -120,13 +126,9 @@ pub fn explain_argv(argv: &[String], ctx: &Context) -> ExplainTrace {
                 "verify policy configuration and parser inputs".into(),
             )
         } else if checked.decision == Decision::Deny || checked.decision == Decision::Prompt {
-            let rule = checked
-                .token
-                .split(": ")
-                .next()
-                .unwrap_or(checked.token.as_ref())
-                .trim()
-                .to_string();
+            let token = Token::read(&checked.token);
+            by_person = token.by_person;
+            let rule = token.rule.to_string();
             let cat = categorize_rule(&rule);
             let msg = open::allow_annotation(checked.token.as_ref());
             let rationale = msg
@@ -169,6 +171,7 @@ pub fn explain_argv(argv: &[String], ctx: &Context) -> ExplainTrace {
         decision,
         verdict_line,
         rule_id,
+        by_person,
         category,
         owasp_ref,
         rationale,
@@ -223,6 +226,11 @@ fn remediation_for(rule: &str) -> &'static str {
 }
 
 impl ExplainTrace {
+    /// Who ran the command, as the reports name them.
+    fn ancestry(&self) -> Option<&'static str> {
+        self.by_person.then_some("person")
+    }
+
     /// Human-readable multi-line explanation.
     #[must_use]
     pub fn render_text(&self) -> String {
@@ -236,6 +244,9 @@ impl ExplainTrace {
             self.rationale,
             self.remediation,
         );
+        if let Some(who) = self.ancestry() {
+            out.push_str(&format!("ancestry: {who}\n"));
+        }
         if let Some(ref owasp) = self.owasp_ref {
             out.push_str(&format!("reference: {owasp}\n"));
         }
@@ -256,10 +267,7 @@ impl ExplainTrace {
             .stages
             .iter()
             .map(|st| {
-                let rid = match &st.rule_id {
-                    Some(r) => json_str(r),
-                    None => "null".into(),
-                };
+                let rid = json_or_null(st.rule_id.as_deref());
                 format!(
                     "{{\"stage\":{},\"outcome\":{},\"rule_id\":{rid},\"detail\":{}}}",
                     json_str(st.stage),
@@ -268,12 +276,10 @@ impl ExplainTrace {
                 )
             })
             .collect();
-        let owasp = match &self.owasp_ref {
-            Some(r) => json_str(r),
-            None => "null".into(),
-        };
+        let owasp = json_or_null(self.owasp_ref.as_deref());
+        let ancestry = json_or_null(self.ancestry());
         format!(
-            "{{\"argv\":[{}],\"backend\":{},\"decision\":{},\"verdict_line\":{},\"rule_id\":{},\"category\":{},\"reference\":{owasp},\"rationale\":{},\"remediation\":{},\"stages\":[{}]}}\n",
+            "{{\"argv\":[{}],\"backend\":{},\"decision\":{},\"verdict_line\":{},\"rule_id\":{},\"ancestry\":{ancestry},\"category\":{},\"reference\":{owasp},\"rationale\":{},\"remediation\":{},\"stages\":[{}]}}\n",
             argv_json.join(","),
             json_str(self.backend),
             json_str(self.decision),
@@ -305,12 +311,13 @@ impl ExplainTrace {
                 json_str(&self.remediation),
             );
             let res_obj = format!(
-                "{{\"ruleId\":{},\"level\":{},\"message\":{{\"text\":{}}},\"properties\":{{\"argv\":{},\"category\":{}}}}}",
+                "{{\"ruleId\":{},\"level\":{},\"message\":{{\"text\":{}}},\"properties\":{{\"argv\":{},\"category\":{},\"ancestry\":{}}}}}",
                 json_str(&self.rule_id),
                 json_str(level),
                 json_str(&format!("{}: {}", self.rationale, cmd_joined)),
                 json_str(&cmd_joined),
                 json_str(self.category),
+                json_or_null(self.ancestry()),
             );
             (rule_obj, res_obj)
         };
@@ -319,6 +326,10 @@ impl ExplainTrace {
             json_str(env!("CARGO_PKG_VERSION")),
         )
     }
+}
+
+fn json_or_null(s: Option<&str>) -> String {
+    s.map_or_else(|| "null".into(), json_str)
 }
 
 fn json_str(s: &str) -> String {
@@ -356,6 +367,34 @@ mod tests {
         let sarif = bad.render_sarif();
         assert!(sarif.contains("\"version\":\"2.1.0\""));
         assert!(sarif.contains("\"ruleId\":\"container-escape\""));
+
+        let argv = s(&["rm", "-rf", "/srv/x"]);
+        let person = Context {
+            person_tty: Some(true),
+            ..Context::default()
+        };
+        let trace = explain_argv(&argv, &person);
+        assert_eq!(trace.rule_id, "rm-rf-outside-tmp");
+        assert_eq!(trace.category, "destructive-fs");
+        assert!(
+            trace.remediation.contains("rtrash"),
+            "{}",
+            trace.remediation
+        );
+        assert!(trace
+            .render_json()
+            .contains("\"rule_id\":\"rm-rf-outside-tmp\",\"ancestry\":\"person\""));
+        assert!(trace
+            .render_sarif()
+            .contains("\"ruleId\":\"rm-rf-outside-tmp\""));
+        assert!(trace.render_text().contains("\nancestry: person\n"));
+        let agent = Context {
+            person_tty: Some(false),
+            ..Context::default()
+        };
+        let trace = explain_argv(&argv, &agent);
+        assert!(trace.render_json().contains("\"ancestry\":null"));
+        assert!(!trace.render_text().contains("ancestry:"));
 
         let ok = explain_argv(&s(&["git", "status"]), &ctx);
         assert_eq!(ok.decision, "allow");
