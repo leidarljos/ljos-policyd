@@ -42,6 +42,19 @@ impl SmuggleKind {
         }
     }
 
+    /// The kind that a rule identifier names.
+    pub(crate) fn of_rule(rule: &str) -> Option<Self> {
+        [
+            Self::BidiOverride,
+            Self::UnicodeTagSmuggling,
+            Self::ZeroWidthInvisible,
+            Self::VariationSelectorStego,
+            Self::TerminalEscapeInjection,
+        ]
+        .into_iter()
+        .find(|kind| kind.rule_id() == rule)
+    }
+
     /// OWASP AISVS / security taxonomy reference tag.
     #[must_use]
     pub const fn reference(self) -> &'static str {

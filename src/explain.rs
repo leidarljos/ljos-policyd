@@ -3,10 +3,13 @@
 //! Zero external JSON dependency: uses deterministic escaping so
 //! `ljos-policyd explain [--json|--sarif] -- argv...` works in any build.
 
-use crate::agentic::scan_agentic;
+use crate::agentic::{self, scan_agentic};
 use crate::open::{self, Context, Token};
-use crate::unicode::scan_unicode;
-use crate::{check_with_logged, verdict_line, Checked, BACKEND};
+use crate::unicode::{scan_unicode, SmuggleKind};
+use crate::{
+    check_with_logged, inner_commands, one_word_shell_line, verdict_line, Checked, BACKEND,
+    MAX_DEPTH,
+};
 
 /// One diagnostic stage evaluated during `explain_argv`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,63 +44,39 @@ pub struct ExplainTrace {
 /// to. Nothing runs, so the deny log gets no row.
 #[must_use]
 pub fn explain_argv(argv: &[String], ctx: &Context) -> ExplainTrace {
-    let mut stages = Vec::new();
-    let mut owasp_ref: Option<String> = None;
-
-    if let Some(u) = scan_unicode(argv) {
-        owasp_ref = Some(u.kind.reference().to_string());
-        stages.push(StageTrace {
-            stage: "unicode-smuggling",
-            outcome: "hit",
-            rule_id: Some(u.rule_id.to_string()),
-            detail: u.detail,
-        });
-    } else {
-        stages.push(StageTrace {
-            stage: "unicode-smuggling",
-            outcome: "clean",
-            rule_id: None,
-            detail: "no bidi overrides, invisible tags, stego, or raw terminal escapes".into(),
-        });
-    }
-
-    if let Some(a) = scan_agentic(argv) {
-        if owasp_ref.is_none() {
-            owasp_ref = Some(a.owasp_ref.to_string());
-        }
-        stages.push(StageTrace {
-            stage: "agentic-containment",
-            outcome: "hit",
-            rule_id: Some(a.rule_id.to_string()),
-            detail: a.detail,
-        });
-    } else {
-        stages.push(StageTrace {
-            stage: "agentic-containment",
-            outcome: "clean",
-            rule_id: None,
-            detail: "no reverse-shell, container-escape, or persistence-tamper match".into(),
-        });
-    }
-
     let checked = check_with_logged(argv, ctx, false);
     let verdict_line = verdict_line(argv, &checked);
     let law = Law::read(&checked, &verdict_line);
-    stages.push(StageTrace {
-        stage: "argv-law",
-        outcome: law.decision,
-        rule_id: (law.decision != "allow").then(|| law.rule.clone()),
-        detail: law.said,
-    });
+    let shell = one_word_shell_line(argv);
+    let stages = vec![
+        law.scanner(
+            "unicode-smuggling",
+            "no bidi overrides, invisible tags, stego, or raw terminal escapes",
+            &shell,
+            |line| scan_unicode(line).map(|hit| (hit.rule_id, hit.detail)),
+        ),
+        law.scanner(
+            "agentic-containment",
+            "no reverse-shell, container-escape, or persistence-tamper match",
+            &shell,
+            |line| scan_agentic(line).map(|hit| (hit.rule_id, hit.detail)),
+        ),
+        StageTrace {
+            stage: "argv-law",
+            outcome: law.decision,
+            rule_id: (law.decision != "allow").then(|| law.rule.clone()),
+            detail: law.said,
+        },
+    ];
     ExplainTrace {
         argv: argv.to_vec(),
         backend: BACKEND,
         decision: law.decision,
         verdict_line,
+        owasp_ref: reference_for(&law.rule, &law.detail).map(String::from),
         rule_id: law.rule,
         by_person: law.by_person,
         category: law.category,
-        owasp_ref,
         rationale: law.rationale,
         remediation: law.remediation.into(),
         stages,
@@ -108,6 +87,8 @@ pub fn explain_argv(argv: &[String], ctx: &Context) -> ExplainTrace {
 struct Law {
     decision: &'static str,
     rule: String,
+    /// What stands behind the rule in its token, such as the path it names.
+    detail: String,
     by_person: bool,
     category: &'static str,
     rationale: String,
@@ -132,6 +113,7 @@ impl Law {
                 Self {
                     decision: "warn",
                     rule: token.rule.into(),
+                    detail: token.detail.into(),
                     by_person: token.by_person,
                     category: categorize_rule(token.rule),
                     rationale: sentence.into(),
@@ -189,6 +171,7 @@ impl Law {
         Self {
             decision: kind,
             rule: kind.into(),
+            detail: String::new(),
             by_person: false,
             category,
             rationale: said.clone(),
@@ -196,6 +179,64 @@ impl Law {
             said,
         }
     }
+
+    /// The stage of one scanner. The rule the verdict names comes first,
+    /// because the table also reads what no argv of the line holds, such
+    /// as a config value of git. Behind any other verdict the scanner is
+    /// asked about the line and each command inside it.
+    fn scanner(
+        &self,
+        stage: &'static str,
+        clean: &str,
+        line: &[String],
+        scan: impl Fn(&[String]) -> Option<(&'static str, String)>,
+    ) -> StageTrace {
+        // A line that failed to parse is not opened.
+        let depth = if self.decision == "fail-open" {
+            MAX_DEPTH
+        } else {
+            0
+        };
+        let hit = if self.category == stage {
+            Some((self.rule.clone(), self.detail.clone()))
+        } else {
+            scan_line(line, depth, &scan).map(|(rule, detail)| (rule.into(), detail))
+        };
+        let (outcome, rule_id, detail) = match hit {
+            Some((rule, detail)) => ("hit", Some(rule), detail),
+            None => ("clean", None, clean.into()),
+        };
+        StageTrace {
+            stage,
+            outcome,
+            rule_id,
+            detail,
+        }
+    }
+}
+
+/// What `scan` finds in the words of `line`, or in a command inside it.
+fn scan_line<T>(
+    line: &[String],
+    depth: usize,
+    scan: &impl Fn(&[String]) -> Option<T>,
+) -> Option<T> {
+    scan(line).or_else(|| {
+        if depth >= MAX_DEPTH {
+            return None;
+        }
+        inner_commands(line)
+            .iter()
+            .filter(|inner| inner.as_slice() != line)
+            .find_map(|inner| scan_line(inner, depth + 1, scan))
+    })
+}
+
+/// The public catalogue entry of a rule, when it has one.
+fn reference_for(rule: &str, detail: &str) -> Option<&'static str> {
+    SmuggleKind::of_rule(rule)
+        .map(SmuggleKind::reference)
+        .or_else(|| agentic::reference(rule, detail))
 }
 
 fn categorize_rule(rule: &str) -> &'static str {
@@ -529,5 +570,68 @@ mod tests {
         assert_eq!(trace.rule_id, "rm-rf-outside-tmp");
         let log = std::fs::read_to_string(seat.0.join("deny.log"));
         assert!(log.is_err(), "{log:?}");
+    }
+
+    #[test]
+    fn the_stage_and_the_reference_are_those_of_the_rule_named() {
+        let _seat = Seat::new("stage");
+        let escape = "docker run --privileged alpine";
+        let detail = "docker --privileged grants host device access";
+        for argv in [
+            &["bash", "-c", escape][..],
+            &[escape],
+            &[
+                "find",
+                ".",
+                "-exec",
+                "docker",
+                "run",
+                "--privileged",
+                "{}",
+                ";",
+            ],
+            &["git", "-c", &format!("core.pager={escape}"), "log"],
+        ] {
+            let trace = explain_argv(&s(argv), &Context::default());
+            assert_eq!(trace.rule_id, "container-escape", "{argv:?}");
+            assert_eq!(
+                trace.owasp_ref.as_deref(),
+                Some("OWASP-ASI02 / ATT&CK-T1611"),
+                "{argv:?}"
+            );
+            let stage = &trace.stages[1];
+            assert_eq!(
+                (stage.stage, stage.outcome, stage.detail.as_str()),
+                ("agentic-containment", "hit", detail),
+                "{argv:?}"
+            );
+            assert_eq!(stage.rule_id.as_deref(), Some("container-escape"));
+        }
+
+        let hidden = explain_argv(&s(&["echo a\u{202e}b"]), &Context::default());
+        assert_eq!(hidden.rule_id, "unicode-bidi-override");
+        assert_eq!(
+            hidden.owasp_ref.as_deref(),
+            Some("CVE-2021-42574 / OWASP-AISVS-2.1.1")
+        );
+        let stage = &hidden.stages[0];
+        assert_eq!((stage.stage, stage.outcome), ("unicode-smuggling", "hit"));
+        assert!(
+            hidden.verdict_line.contains(&stage.detail),
+            "{} is not in {}",
+            stage.detail,
+            hidden.verdict_line
+        );
+
+        // The verdict names the push. The container is a hit of its stage
+        // and lends the push no reference.
+        let both = format!("{escape} && git push --force origin main");
+        let trace = explain_argv(&s(&["bash", "-c", &both]), &Context::default());
+        assert_eq!(trace.rule_id, "git-force-push");
+        assert_eq!(trace.owasp_ref, None);
+        assert_eq!(
+            (trace.stages[1].outcome, trace.stages[1].detail.as_str()),
+            ("hit", detail)
+        );
     }
 }

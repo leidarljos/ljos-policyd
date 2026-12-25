@@ -1,0 +1,1 @@
+The stages and the `reference` of `explain` agree with the rule it names. For `bash -c 'docker run --privileged alpine'` it named `container-escape`, said in the stage below that nothing of the kind had matched, and gave no reference.
