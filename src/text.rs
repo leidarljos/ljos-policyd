@@ -2,9 +2,9 @@
 //! host or a script it was written to reads it again.
 
 use super::{
-    base_of, commands, inner_commands, interpreter_flag, is_assignment, keyword_at, operands,
-    quoted_operator, shell_script, stdin_interpreter, unwrap_wrappers, BRACE_OVER, CAP_LABEL,
-    MAX_DEPTH, SHELLS, SOURCERS, STDIN_RUNNERS,
+    base_of, commands, expand_aliases, inner_commands_expanded, interpreter_flag, is_assignment,
+    keyword_at, operands, quoted_operator, shell_script, stdin_interpreter, unwrap_wrappers,
+    BRACE_OVER, CAP_LABEL, MAX_DEPTH, SHELLS, SOURCERS, STDIN_RUNNERS,
 };
 
 thread_local! {
@@ -110,19 +110,20 @@ fn line_rereads() -> bool {
 }
 
 fn rereads(argv: &[String], depth: usize) -> bool {
+    let argv: &[String] = &expand_aliases(argv);
     let cmds = commands(argv);
     let text = text_lines(&cmds);
-    if (cmds.iter().zip(text)).any(|(cmd, text)| !text && command_rereads(cmd)) {
+    if (cmds.iter().zip(&text)).any(|(cmd, text)| !text && command_rereads(cmd)) {
         return true;
     }
-    let mut inner = inner_commands(argv)
+    let mut inner = inner_commands_expanded(argv)
         .into_iter()
-        .filter(|inner| inner.as_slice() != argv);
+        .filter(|(at, inner)| !text[*at] && inner.as_slice() != argv);
     if depth >= MAX_DEPTH {
         // What is below the last step the walk reads is not known.
         return inner.next().is_some();
     }
-    inner.any(|inner| rereads(&inner, depth + 1))
+    inner.any(|(_, inner)| rereads(&inner, depth + 1))
 }
 
 /// Which of `cmds` are lines of a here-document that only text reads. The
