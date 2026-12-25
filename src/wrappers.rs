@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use super::{base_of, env_flag, is_assignment};
+use super::{base_of, env_flag, is_assignment, opened_word};
 
 /// Words that run the command after them, with the flags of each that take
 /// a separate value.
@@ -173,7 +173,7 @@ pub(crate) fn wrapper_walk(cmd: &[String]) -> Walk<'_> {
         i += 1;
         if *name == "flock" {
             if let Some(at) = cmd[i..].iter().position(|a| a == "-c" || a == "--command") {
-                return Walk::Script(cmd.get(i + at + 1).map(String::as_str));
+                return Walk::Script(cmd.get(i + at + 1).map(|w| opened_word(w)));
             }
         }
         while i < cmd.len() {
@@ -185,7 +185,7 @@ pub(crate) fn wrapper_walk(cmd: &[String]) -> Walk<'_> {
             if *name == "env" && a.starts_with('-') {
                 let (taken, value) = env_flag(a, cmd.get(i + 1).map(String::as_str));
                 if let Some(('S', s)) = value {
-                    return Walk::Split(i, taken, s);
+                    return Walk::Split(i, taken, opened_word(s));
                 }
                 i += taken;
             } else if *name == "env" && is_assignment(a) {
@@ -197,7 +197,7 @@ pub(crate) fn wrapper_walk(cmd: &[String]) -> Walk<'_> {
             }
         }
         if *name == "watch" && i + 1 == cmd.len() {
-            return Walk::Script(Some(cmd[i].as_str()));
+            return Walk::Script(Some(opened_word(&cmd[i])));
         }
         if matches!(*name, "timeout" | "flock" | "taskset" | "chrt") && i < cmd.len() {
             i += 1;

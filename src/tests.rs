@@ -3056,6 +3056,39 @@ fn a_quoted_operator_does_not_hide_the_next_command() {
     }
 }
 
+/// A script argument may end in `;`, in any place a command takes one. The
+/// same text as an argument of another command is text.
+#[test]
+fn a_script_argument_that_ends_in_a_semicolon_is_judged() {
+    for bad in [
+        "bash -c 'rm -rf /srv/x;'",
+        "bash -lc \"rm -rf /srv/x;\"",
+        "eval 'rm -rf /srv/x;'",
+        "eval rm -rf /srv/x ';'",
+        "env -S 'rm -rf /srv/x;'",
+        "trap 'rm -rf /srv/x;' EXIT",
+        "bash <<< 'rm -rf /srv/x;'",
+        "watch 'rm -rf /srv/x;'",
+        "flock /tmp/l -c 'rm -rf /srv/x;'",
+        "sudo -u x bash -c 'rm -rf /srv/x;'",
+        "find . -exec sh -c 'rm -rf /srv/x;' ';'",
+        "python3 -c 'import os; os.system(\"rm -rf /srv/x\");'",
+        "perl -e 'system(\"rm -rf /srv/x\");'",
+    ] {
+        let got = v(&["bash", "-c", bad]);
+        assert!(got.starts_with("allow\twarn\t"), "{bad} -> {got}");
+    }
+    for ok in [
+        "echo 'rm -rf /srv/x;'",
+        "git commit -m 'rm -rf /srv/x;'",
+        "rg 'rm -rf /srv/x;' docs",
+        "bash -c 'cargo build;'",
+        "python3 -c 'print(1);'",
+    ] {
+        assert_eq!(v(&["bash", "-c", ok]), "allow", "{ok}");
+    }
+}
+
 /// The text of a patch is file content, whichever program applies it, and
 /// however its delimiter is written.
 #[test]

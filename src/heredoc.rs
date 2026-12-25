@@ -688,10 +688,21 @@ pub(crate) fn any_heredoc_body(mut pred: impl FnMut(&str) -> bool) -> bool {
     HEREDOC_RAW.with(|s| s.borrow().iter().any(|(_, _, _, body)| pred(body)))
 }
 
+/// `w`, in quotes when it is or ends in a separator that stood in quotes
+/// or behind a backslash, so no later split takes it for one.
 pub(crate) fn closed_word(w: String) -> String {
     if matches!(w.as_str(), ";" | "&&" | "||" | "|" | "&") || w.ends_with(';') {
         format!("'{w}'")
     } else {
         w
     }
+}
+
+/// The text of a word [`closed_word`] put in quotes, for what reads it as
+/// a script or a program: `bash -c 'make;'` runs `make;`.
+pub(crate) fn opened_word(w: &str) -> &str {
+    w.strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .filter(|s| matches!(*s, "&&" | "||" | "|" | "&") || s.ends_with(';'))
+        .unwrap_or(w)
 }

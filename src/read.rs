@@ -3,8 +3,8 @@
 
 use super::{
     base_of, command_after_keywords, commands, ended_owned, fed_sensitive, here_string,
-    is_assignment, is_name, may_set, may_set_lastpipe, mentions, producer_text, split_env_strings,
-    under_tmp, unwrap_wrappers,
+    is_assignment, is_name, may_set, may_set_lastpipe, mentions, opened_word, producer_text,
+    split_env_strings, under_tmp, unwrap_wrappers,
 };
 
 /// Which compound a command word opens or closes. `do` and `then` are
@@ -462,7 +462,7 @@ pub(crate) fn mapfile_callback(run: &[String]) -> Option<&str> {
                 let rest = &flags[k + 1..];
                 let value = if rest.is_empty() { words.next()? } else { rest };
                 if c == 'C' {
-                    return Some(value);
+                    return Some(opened_word(value));
                 }
                 break;
             }
@@ -514,6 +514,7 @@ pub(crate) fn trap_action<S: AsRef<str>>(run: &[S]) -> Option<&str> {
     args.iter()
         .map(AsRef::as_ref)
         .find(|a| !(a.starts_with('-') && a.len() > 1))
+        .map(opened_word)
 }
 
 /// `w` with each `$NAME` and `${NAME}` whose value the line shows read as

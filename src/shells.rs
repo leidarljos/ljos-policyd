@@ -2,8 +2,8 @@
 //! operand, a process substitution, stdin, and inline code.
 
 use super::{
-    base_of, commands, interpreter_flag, is_redirection, operands, redirection_body, shell_words,
-    split_env_strings, unwrap_wrappers, CONTAINER_VALUED, EXPANDS, SHELLS, SPELLED,
+    base_of, commands, interpreter_flag, is_redirection, opened_word, operands, redirection_body,
+    shell_words, split_env_strings, unwrap_wrappers, CONTAINER_VALUED, EXPANDS, SHELLS, SPELLED,
 };
 
 /// The script a shell runs with `-c` (or a flag cluster holding `c`, such as
@@ -28,7 +28,7 @@ pub(crate) fn shell_c_call(run: &[String]) -> Option<(&str, &[String])> {
                 i += 1;
                 continue;
             }
-            return Some((a, &run[i + 1..]));
+            return Some((opened_word(a), &run[i + 1..]));
         }
         if !(a.starts_with('-') || a.starts_with('+')) || a.len() < 2 {
             return None;
@@ -436,11 +436,11 @@ pub(crate) fn shell_stdin(run: &[String]) -> Option<(Fed<'_>, bool)> {
     while let Some(a) = it.next() {
         let body = redirection_body(a);
         if let Some(text) = body.strip_prefix("<<<") {
-            fed = Fed::Text(if text.is_empty() {
+            fed = Fed::Text(opened_word(if text.is_empty() {
                 it.next().unwrap_or_default()
             } else {
                 text
-            });
+            }));
         } else if body.starts_with("<<") {
             fed = Fed::Heredoc;
         } else if let Some((file, ate)) = stdin_redirect(a, it.peek().copied()) {
@@ -649,7 +649,7 @@ pub(crate) const INTERPRETERS: &[(&str, &str)] = &[
 
 /// The program text an interpreter call runs inline (`python3 -c CODE`).
 pub(crate) fn inline_program(run: &[String]) -> Option<&str> {
-    run.get(inline_flag_at(run)? + 1).map(String::as_str)
+    run.get(inline_flag_at(run)? + 1).map(|w| opened_word(w))
 }
 
 /// Where an interpreter call's inline-program flag (`-c`, `-e`) is.

@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use super::{
     assignment_of, base_of, bind_positionals, case_head, commands, ended_commands, inline_program,
-    is_assignment, keyword_at, literal_text, mapfile_callback, operands, param_at,
+    is_assignment, keyword_at, literal_text, mapfile_callback, opened_word, operands, param_at,
     peel_cd_command_word, procsub_body, procsub_of, program_shell_strings, python_heredoc_body,
     quoted_body, script_lines, shell_c_call, shell_stdin, shell_words, split_env_strings,
     trap_action, unquote, unwrap_wrappers, var_command_name, with_names, wrapper_walk, Fed,
@@ -328,7 +328,7 @@ pub(crate) fn inner_commands_expanded(argv: &[String]) -> Vec<(usize, Vec<String
             // `cmd=rm; eval "$cmd -rf /var"` is that rm.
             let joined = run[1..]
                 .iter()
-                .map(|w| quoted_body(w))
+                .map(|w| quoted_body(opened_word(w)))
                 .collect::<Vec<_>>()
                 .join(" ");
             let script = expand_assigned_params(&joined, &names);
