@@ -11,8 +11,8 @@ use super::PolicyReason;
 use super::{
     command_after_keywords, command_roots, commands, embedded, ended_indices, expand_aliases,
     git_subcommand, harm, inner_commands, inner_commands_expanded, is_redirection, plain_relative,
-    rm_recursive, start_line, under_tmp, whole_tree, Checked, Decision, Place, Scratch,
-    HOST_AGENT_LO, MAX_DEPTH,
+    rm_recursive, start_line, text_operator, under_tmp, whole_tree, Checked, Decision, Place,
+    Scratch, HOST_AGENT_LO, MAX_DEPTH,
 };
 
 #[cfg(has_phronesis)]
@@ -982,5 +982,14 @@ fn argv_for_pack(argv: &[String], bound: &Scratch, moved: bool) -> Vec<String> {
         prev = end;
     }
     out.retain(|w| !w.is_empty());
+    // The pack takes each word that begins with `<` or `>` for a
+    // redirection. One that is text goes there in the quotes it had.
+    for w in &mut out {
+        let bare = w.trim_end_matches(';');
+        if text_operator(bare) {
+            let shown = format!("'{bare}'{}", &w[bare.len()..]);
+            *w = shown;
+        }
+    }
     out
 }
