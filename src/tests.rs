@@ -1733,6 +1733,25 @@ fn a_find_exec_payload_is_judged_as_a_command() {
     }
 }
 
+/// `shred` destroys a file as `rm` does, so a `find` or a feeder that runs
+/// it is named the same way.
+#[test]
+fn a_shredder_behind_find_or_a_feeder_is_a_delete() {
+    for program in ["rm", "unlink", "shred", "shred -u"] {
+        assert_named(
+            &format!("find /srv/data -exec {program} {{}} ';'"),
+            "find-exec-rm",
+        );
+        assert_named(&format!("ls | xargs {program}"), "feeder-rm");
+    }
+    for line in [
+        "find . -name '*.orig' -exec shred -u {} ';'",
+        "shred -u /tmp/notes.txt",
+    ] {
+        assert_eq!(v(&["sh", "-c", line]), "allow", "{line}");
+    }
+}
+
 #[test]
 fn a_function_body_is_judged_as_written() {
     for argv in [

@@ -738,8 +738,8 @@ fn find_start_leaves(start: &str) -> bool {
         || start.starts_with("../")
 }
 
-/// The same wrapper walk the rest of the checker uses, then `rm` or
-/// `unlink`, or a script or `eval` string whose command is.
+/// The same wrapper walk the rest of the checker uses, then `rm`,
+/// `unlink` or `shred`, or a script or `eval` string whose command is.
 fn deletes_command(words: &[&str]) -> bool {
     let owned: Vec<String> = words.iter().map(|s| (*s).to_string()).collect();
     let (run, handed) = super::unwrap_wrappers(&owned);
@@ -751,7 +751,7 @@ fn deletes_command(words: &[&str]) -> bool {
         return false;
     };
     let b = base_of(head);
-    if matches!(b, "rm" | "unlink") {
+    if matches!(b, "rm" | "unlink" | "shred") {
         return true;
     }
     if b == "eval" {

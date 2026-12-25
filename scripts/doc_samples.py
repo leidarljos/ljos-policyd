@@ -233,6 +233,7 @@ RULES_PAGE = {
         (["find", "/srv/data", "-delete"], "find-delete"),
         (["find", ".", "-name", "*.pyc", "-delete"], None),
         (["find", "/srv/data", "-exec", "rm", "{}", ";"], "find-exec-rm"),
+        (["find", "/srv/data", "-exec", "shred", "{}", ";"], "find-exec-rm"),
         (["find", ".", "-exec", "$TOOL", "{}", ";"], "exec-unresolved"),
         (["ls *.log | xargs rm"], "feeder-rm"),
         (["mv", "data", "/srv/data"], "mv-tree-outside"),

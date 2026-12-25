@@ -89,11 +89,11 @@ that removes =/=, =/root=, =/home= or a home directory is the same rule, with or
 without =-f=.
 
 =find-delete= is =find -delete=, and =find-exec-rm= is =find= with =-exec=,
-=-execdir=, =-ok= or =-okdir= that runs =rm= or =unlink=. Both leave a delete alone
-that starts inside the work tree and passes a filter such as =-name= first. A start
-under =/tmp= is outside the work tree too. =exec-unresolved= is a =find -exec= whose
-command is empty, ={}= or a variable the line does not set. =feeder-rm= is =xargs=
-or =parallel= that runs =rm= or =unlink=.
+=-execdir=, =-ok= or =-okdir= that runs =rm=, =unlink= or =shred=. Both leave a
+delete alone that starts inside the work tree and passes a filter such as =-name=
+first. A start under =/tmp= is outside the work tree too. =exec-unresolved= is a
+=find -exec= whose command is empty, ={}= or a variable the line does not set.
+=feeder-rm= is =xargs= or =parallel= that runs =rm=, =unlink= or =shred=.
 
 =mv-tree-outside= is =mv= onto =/dev/null= or onto a directory outside the work
 tree, and =rsync-delete-outside= is =rsync --delete= over one. A destination counts
