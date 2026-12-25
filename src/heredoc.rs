@@ -433,6 +433,20 @@ pub(crate) fn heredoc_operator(w: &str) -> Option<(String, bool)> {
     Some((heredoc_name(rest), tabs))
 }
 
+/// The delimiter of each here-document `cmd` opens.
+pub(crate) fn heredoc_delims<S: AsRef<str>>(cmd: &[S]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut words = cmd.iter().map(|w| w.as_ref());
+    while let Some(w) = words.next() {
+        match heredoc_operator(w) {
+            Some((delim, _)) if delim.is_empty() => out.extend(words.next().map(heredoc_name)),
+            Some((delim, _)) => out.push(delim),
+            None => {}
+        }
+    }
+    out
+}
+
 pub(crate) fn heredoc_name(w: &str) -> String {
     // Quotes wrap part of the word. A `\r` after the closing quote stays,
     // so `<<'EOF'\r` is the delimiter `EOF\r`.
@@ -588,19 +602,7 @@ pub(crate) fn python_heredocs(cmd: &[String]) -> Vec<(String, bool)> {
     if !python_reads_stdin(cmd) {
         return Vec::new();
     }
-    let mut delims = Vec::new();
-    let mut i = 0;
-    while i < cmd.len() {
-        if let Some((delim, _)) = heredoc_operator(&cmd[i]) {
-            if !delim.is_empty() {
-                delims.push(delim);
-            } else if let Some(next) = cmd.get(i + 1) {
-                delims.push(heredoc_name(next));
-                i += 1;
-            }
-        }
-        i += 1;
-    }
+    let delims = heredoc_delims(cmd);
     let mut out: Vec<(String, bool)> = Vec::new();
     HEREDOC_RAW.with(|s| {
         for doc in s.borrow().iter() {

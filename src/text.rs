@@ -2,10 +2,10 @@
 //! host or a script it was written to reads it again.
 
 use super::{
-    base_of, commands, expand_aliases, git_configs, git_subcommand, inline_programs,
-    inner_commands_expanded, interpreter_flag, is_assignment, is_python, keyword_at,
-    only_holds_text, operands, quoted_operator, shell_script, stdin_interpreter, unwrap_wrappers,
-    BRACE_OVER, CAP_LABEL, KEYWORDS, MAX_DEPTH, SHELLS, SOURCERS, STDIN_RUNNERS,
+    base_of, commands, expand_aliases, git_configs, git_subcommand, heredoc_delims,
+    inline_programs, inner_commands_expanded, interpreter_flag, is_assignment, is_python,
+    keyword_at, only_holds_text, operands, quoted_operator, shell_script, stdin_interpreter,
+    unwrap_wrappers, BRACE_OVER, CAP_LABEL, KEYWORDS, MAX_DEPTH, SHELLS, SOURCERS, STDIN_RUNNERS,
 };
 
 /// The line being checked, and the answers to what a rule has asked about
@@ -270,8 +270,9 @@ fn any_command(argv: &[String], depth: usize, ask: Ask) -> bool {
     inner.any(|(_, inner)| any_command(&inner, depth + 1, ask))
 }
 
-/// Which of `cmds` are lines of a here-document that only text reads. The
-/// splitter leaves each line as a word of its own, which no shell runs.
+/// Which of `cmds` no shell runs: the lines of a here-document that only
+/// text reads, and the word that closes any here-document. The splitter
+/// leaves each as a word of its own.
 fn text_lines(cmds: &[Vec<&str>]) -> Vec<bool> {
     let mut text = vec![false; cmds.len()];
     TEXTS.with(|s| {
@@ -288,6 +289,15 @@ fn text_lines(cmds: &[Vec<&str>]) -> Vec<bool> {
             }
         }
     });
+    let mut open: Vec<String> = Vec::new();
+    for (cmd, text) in cmds.iter().zip(&mut text) {
+        if let Some(at) = open.iter().position(|d| cmd[..] == [d.as_str()]) {
+            open.remove(at);
+            *text = true;
+        } else if !*text {
+            open.extend(heredoc_delims(cmd));
+        }
+    }
     text
 }
 
