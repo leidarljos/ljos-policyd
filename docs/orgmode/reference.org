@@ -13,7 +13,7 @@
 | =replay [DENY_LOG]= | judges the commands of a deny log with this build | 0, or 2 when the log cannot be read |
 | =check-mail --config PATH [--argv [--] RECIPIENT...]= | judges one message on standard input: [[file:mail.org][Judge an outgoing message]] | 0 |
 | =check-text [--config PATH] [--path TARGET_PATH] [--file FILE]= | looks for terms of two contexts in one text | 0, or 2 when it prints =deny= or cannot read its config |
-| =capnp -- ARGV= | writes the verdict as a packed Cap'n Proto =PolicyDecision=, decision allow | 0 |
+| =capnp -- ARGV= | writes the verdict as a packed Cap'n Proto =PolicyDecision= | 0, or 2 when a warning blocks |
 | =version=, =--version= | prints the version and the backend | 0 |
 | =help=, =--help=, =-h= | prints the usage lines | 0 |
 
@@ -180,9 +180,10 @@ unicode-variation-stego	warn	supplementary Unicode Variation Selector steganogra
 
 =--config PATH= names a file whose one setting here is =block-on-warning true=. It is off
 without that line, and the last such line wins. With it, =check= prints =deny= and exits 2
-where it would warn, and =exec= prints the warning and does not run the command.
-=capnp=, =check-mail= and =check-text= do not read it. A path that does not exist prints
-=allow=, =fail-open=, =missing config=, and the command is not judged.
+where it would warn, =capnp= writes the decision deny and exits 2, and =exec= prints the
+warning and does not run the command. =explain=, =check-mail= and =check-text= do not read
+it. A path that does not exist prints =allow=, =fail-open=, =missing config=, and the
+command is not judged.
 
 * Your own word comes first
 
