@@ -552,7 +552,6 @@ const RULES: &[Rule] = &[
         "git reset --hard drops uncommitted work",
         false,
     ),
-    Rule::row("git-shell-value", "git shell value", false),
     Rule::row(
         "git-stash-clear",
         "git stash clear deletes every stash entry",

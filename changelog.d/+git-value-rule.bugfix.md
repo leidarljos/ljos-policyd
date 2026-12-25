@@ -1,0 +1,1 @@
+A `git -c` value that git runs as a command is named by the rule it meets, as `reads-credential` or `git-reset-hard`. A warning inside such a value was lost, and `git-shell-value` is gone from `rules`.

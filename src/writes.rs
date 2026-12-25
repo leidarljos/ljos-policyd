@@ -1,10 +1,7 @@
 //! The files a command writes: archives, patches, in-place edits, copies,
 //! redirections, and inline programs.
 
-use super::{
-    bare_words, base_of, cmd_head, command_at, disk, expand_guard, fetched_paths, follow_links,
-    inline_program, landed, quoted_strings, redirect_targets_of, saved_name, unquote, GuardLook,
-};
+use super::{bare_words, base_of, command_at, quoted_strings, saved_name};
 
 /// Paths a `tar` extract writes into, or the archive a `tar -c` creates.
 /// A named member is joined onto the `-C` directory in effect for it.

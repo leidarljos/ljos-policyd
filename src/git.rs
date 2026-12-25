@@ -1,10 +1,9 @@
 //! Git calls that throw away work: force pushes, lease pushes, remote
 //! deletes, and config that runs a command.
 
-use std::borrow::Cow;
-
 use super::{
-    climbs, disk, harm, host_argv_table_at, open, quoted_body, shell_words, Decision, Scratch,
+    climbs, disk, harm, host_argv_table_at, open, quoted_body, shell_words, Checked, Decision,
+    Scratch,
 };
 
 /// `git push` options that take the next word as their value.
@@ -305,17 +304,13 @@ pub(crate) fn git_configs(argv: &[String]) -> Vec<(String, String)> {
     out
 }
 
-/// The table's verdict on a string git hands to a shell. Git can run it
-/// from another directory, so a relative build output path is not allowed
-/// to pass there.
-fn git_shell_value(value: &str) -> Option<&'static str> {
+/// The table's hit on a string git hands to a shell. Git can run it from
+/// another directory, so it is judged with no work tree.
+fn git_shell_value(value: &str) -> Option<GitHit> {
     let argv = ["sh", "-c", value].map(String::from);
-    let c = host_argv_table_at(&argv, 1, true, &Scratch::default());
-    // The table's tokens are all static; only phronesis writes its own.
-    (c.decision != Decision::Allow).then_some(match c.token {
-        Cow::Borrowed(t) => t,
-        Cow::Owned(_) => "git-shell-value",
-    })
+    let inner = host_argv_table_at(&argv, 1, &Scratch::default());
+    let hit = inner.decision != Decision::Allow || open::noted(&inner.token).is_some();
+    hit.then_some(GitHit::Shell(inner))
 }
 
 /// A refspec or flag on `git push` that deletes a remote ref: `--delete`,
@@ -325,24 +320,17 @@ fn push_delete(rest: &[String]) -> bool {
     !seen.dry && seen.delete
 }
 
-/// A git call that throws away work no commit holds: a force push, a
-/// remote ref delete, `reset --hard` (or `--merge`/`--keep` are fine),
-/// `clean` with `-f`, `stash clear`, `branch -d` or `-D`, `reflog expire`
-/// to now, `filter-branch`, `update-ref -d`, `worktree remove --force`,
-/// `checkout` of the whole tree, or `restore` of the whole tree or with no
-/// path at all. An alias given with `-c alias.NAME=...` is judged as what
-/// it runs, and so is a `-c` value git runs as a command.
+/// A git call that rewrites or deletes what others may hold: a force
+/// push, a deleted remote ref, `filter-branch`, `filter-repo` and
+/// `update-ref -d`. An alias given with `-c alias.NAME=...` is judged as
+/// what it runs, and so is a `-c` value git runs as a command. Work that
+/// only this checkout holds is `harm::git_lost_work`.
 pub(crate) enum GitHit {
+    /// The push reaches a default branch.
     Deny(&'static str),
     Warn(&'static str),
-}
-
-fn git_hit(token: &'static str) -> GitHit {
-    if open::irreversible(token) {
-        GitHit::Deny(token)
-    } else {
-        GitHit::Warn(token)
-    }
+    /// What the table says about a string git hands to a shell.
+    Shell(Checked),
 }
 
 pub(crate) fn git_dangerous(argv: &[String]) -> Option<GitHit> {
@@ -362,8 +350,8 @@ pub(crate) fn git_dangerous(argv: &[String]) -> Option<GitHit> {
             continue;
         }
         if GIT_COMMAND_KEYS.contains(&k.as_str()) {
-            if let Some(token) = git_shell_value(val.trim_start_matches('!')) {
-                return Some(git_hit(token));
+            if let Some(hit) = git_shell_value(val.trim_start_matches('!')) {
+                return Some(hit);
             }
         }
     }
@@ -373,7 +361,7 @@ pub(crate) fn git_dangerous(argv: &[String]) -> Option<GitHit> {
         .find(|(k, _)| k.strip_prefix("alias.") == Some(&sub.to_ascii_lowercase()))
     {
         if let Some(script) = val.strip_prefix('!') {
-            return git_shell_value(script).map(git_hit);
+            return git_shell_value(script);
         }
         let mut expanded = vec!["git".to_string()];
         expanded.extend(shell_words(val));

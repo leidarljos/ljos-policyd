@@ -158,7 +158,6 @@ git-force-push	irreversible	a force push rewrites a published branch
 git-history-rewrite	warn	a history rewrite changes published commits
 git-push-delete	irreversible	a push deletes a remote branch
 git-reset-hard	warn	git reset --hard drops uncommitted work
-git-shell-value	warn	git shell value
 git-stash-clear	warn	git stash clear deletes every stash entry
 git-stash-drop	warn	git stash drop deletes a stash entry
 git-update-ref-delete	warn	git update-ref -d deletes a ref
@@ -184,7 +183,6 @@ unicode-bidi-override	warn	Trojan Source bidirectional Unicode control character
 unicode-invisible-char	warn	zero-width or invisible Unicode obfuscator in argv
 unicode-tag-smuggling	warn	invisible Unicode Tag Plane smuggling character in argv
 unicode-variation-stego	warn	supplementary Unicode Variation Selector steganography in argv
-writes-outside	warn	writes outside
 """
 
 REPLAY = (

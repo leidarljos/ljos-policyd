@@ -582,7 +582,6 @@ impl Seat {
             if let Some(root) = roots.get(i) {
                 next.root = root.clone();
             }
-            next.placed = false;
             // The mark belongs to the feeder. A later command on the line
             // is not that command, so its copy of the same word stays.
             if !command_is_feeder(&expanded, i) {
