@@ -1,6 +1,6 @@
 # ljos-policyd
 
-> Checks the words of a command against fixed rules and prints allow, with the rule and one warning when one matches.
+> May this command line run? ljos-policyd reads the words of one shell command and prints one line: allow, with the rule and one sentence when a rule matches.
 
 Repository: https://github.com/leidarljos/ljos-policyd
 Documentation: https://leidarljos.github.io/ljos-policyd/
@@ -9,9 +9,11 @@ Documentation: https://leidarljos.github.io/ljos-policyd/
 
 - [Get started](https://leidarljos.github.io/ljos-policyd/getting-started.html)
 - [How-to](https://leidarljos.github.io/ljos-policyd/howto.html)
+- [What each rule matches](https://leidarljos.github.io/ljos-policyd/rules.html)
 - [Reference](https://leidarljos.github.io/ljos-policyd/reference.html)
+- [Judge an outgoing message](https://leidarljos.github.io/ljos-policyd/mail.html)
 - [Explanation](https://leidarljos.github.io/ljos-policyd/explanation.html)
 
 ## Optional
 
-- [Full technical overview](https://leidarljos.github.io/ljos-policyd/llms-full.txt)
+- [Every page above as one text](https://leidarljos.github.io/ljos-policyd/llms-full.txt)

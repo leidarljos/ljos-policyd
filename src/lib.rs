@@ -389,10 +389,9 @@ fn check_shell_in(argv: &[String], cwd: &std::path::Path) -> Checked {
     let parent = Scratch {
         root: Some(cwd.to_path_buf()),
         work: Some(cwd.to_path_buf()),
-        placed: true,
         ..Scratch::default()
     };
-    let table = host_argv_table_at(argv, 0, leaves_tree(argv, 0), &parent);
+    let table = host_argv_table_at(argv, 0, &parent);
     // A host refusal stands, including a warning. The pack is asked only
     // for a plain allow, so it can add a refusal and cannot erase one.
     #[cfg(has_phronesis)]

@@ -911,6 +911,22 @@ fn git_config_on_the_line_does_not_hide_what_runs() {
         v(&["git", "-c", "core.sshCommand=rm -rf ~", "fetch"]),
         allow_annotation("rm-rf-outside-tmp")
     );
+    for (value, rule) in [
+        ("cat ~/.netrc", "reads-credential: cat with ~/.netrc"),
+        ("git reset --hard", "git-reset-hard"),
+        ("sudo less", "sudo"),
+    ] {
+        let pager = format!("core.pager={value}");
+        assert_eq!(
+            v(&["git", "-c", &pager, "log"]),
+            allow_annotation(rule),
+            "{value}"
+        );
+    }
+    assert_eq!(
+        v(&["git", "-c", "alias.undo=!git reset --hard", "undo"]),
+        allow_annotation("git-reset-hard")
+    );
     assert_eq!(v(&["git", "-c", "alias.st=status", "st"]), "allow");
     assert_eq!(
         v(&["git", "-c", "core.sshCommand=ssh -i key", "fetch"]),

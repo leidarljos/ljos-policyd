@@ -21,6 +21,25 @@ python3 scripts/check_workflow_pins.py
 
 `scripts/check-deny-log-stays-out.sh` runs the tests and fails if they write a deny log under the state directory. `python3 scripts/check_workflow_pins.py` requires every `uses:` reference in `.github/workflows/` to be a 40-character commit SHA.
 
+## Where a rule lives
+
+| Rules | Module |
+|---|---|
+| `sudo`, `curl-pipe-shell`, `decoded-pipe-shell`, `raw-disk`, `rm-rf-outside-tmp`, `session-kill`, and the walk over a line | `src/table.rs` |
+| Force pushes, deleted remote branches, rewritten history | `src/git.rs` |
+| Local work git cannot give back, and deletes by `find`, `xargs`, `mv` and `rsync` | `src/harm.rs` |
+| `reads-credential`, and `credential-mention` in an inline program | `src/credential.rs`, `src/ask.rs` |
+| `seat-guard-path`, and the files a command writes | `src/guard.rs`, `src/writes.rs` |
+| `reverse-shell`, `container-escape`, `persistence-tamper` | `src/agentic.rs` |
+| `unicode-*`, `terminal-escape-injection` | `src/unicode.rs` |
+| The pack of phronesis | `src/seat.rs` |
+| `check-mail` | `src/mail.rs`, `src/envelope.rs` |
+| `check-text` | `src/context_sep.rs` |
+
+`RULES` in `src/open.rs` lists every rule, and `sentence_for` there holds what a caller shows for it. `src/explain.rs` holds its category and what to do instead.
+
+A new rule also needs a paragraph in `docs/orgmode/rules.org`, and a command it matches in `RULES_PAGE` of `scripts/doc_samples.py`. The samples check fails for a rule without one.
+
 ## Workflows
 
 Every workflow under `.github/workflows/` pins each action to a full commit SHA and declares a top-level `permissions:` block.

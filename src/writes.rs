@@ -1,10 +1,7 @@
 //! The files a command writes: archives, patches, in-place edits, copies,
 //! redirections, and inline programs.
 
-use super::{
-    bare_words, base_of, cmd_head, command_at, disk, expand_guard, fetched_paths, follow_links,
-    inline_program, landed, quoted_strings, redirect_targets_of, saved_name, unquote, GuardLook,
-};
+use super::{bare_words, base_of, command_at, quoted_strings, saved_name};
 
 /// Paths a `tar` extract writes into, or the archive a `tar -c` creates.
 /// A named member is joined onto the `-C` directory in effect for it.
@@ -325,88 +322,6 @@ pub(crate) fn chown_paths(args: &[&str]) -> Vec<String> {
         paths.remove(0);
     }
     paths.into_iter().map(str::to_string).collect()
-}
-
-/// The files `cmd` writes the content of, each with what writes it: a
-/// redirection, `tee`, the target of `cp`, `mv`, `install` and `rsync`,
-/// `dd of=`, the files of `sed -i`, `perl -i` and `awk -i inplace`, a
-/// file an awk program prints into, what `curl` and `wget` save, the link
-/// `ln` makes, a file `truncate` sizes, where `tar` extracts or the
-/// archive it creates, and the paths an inline `perl -e`, `node -e` or
-/// `ruby -e` program that writes files spells out.
-fn content_writes<'a>(cmd: &[&'a str]) -> Vec<(&'a str, String)> {
-    let mut out: Vec<(&str, String)> = redirect_targets_of(cmd)
-        .into_iter()
-        .map(|t| (">", t.to_string()))
-        .collect();
-    let Some((head, args)) = cmd_head(cmd) else {
-        return out;
-    };
-    let paths = match head {
-        "tee" | "sponge" => bare_words(&args, "", &[])
-            .into_iter()
-            .map(str::to_string)
-            .collect(),
-        "cp" | "install" | "mv" | "rsync" => copy_target(&args, false, &|_| false),
-        "ln" => copy_target(&args, true, &|_| false),
-        "curl" | "wget" => {
-            let owned: Vec<String> = cmd.iter().map(|s| (*s).to_string()).collect();
-            fetched_paths(&owned)
-        }
-        "truncate" => bare_words(&args, "sr", &["size", "reference"])
-            .into_iter()
-            .map(str::to_string)
-            .collect(),
-        "tar" => tar_paths(&args),
-        "dd" => args
-            .iter()
-            .filter_map(|a| a.strip_prefix("of="))
-            .map(str::to_string)
-            .collect(),
-        "sed" if sed_in_place(&args) => {
-            let given = args.iter().any(|a| {
-                matches!(*a, "--expression" | "--file")
-                    || a.starts_with("--expression=")
-                    || a.starts_with("--file=")
-                    || a.strip_prefix('-')
-                        .filter(|f| !f.starts_with('-'))
-                        .and_then(|f| f.chars().find(|c| matches!(c, 'e' | 'f' | 'l')))
-                        .is_some_and(|c| c != 'l')
-            });
-            let files = sed_files(&args);
-            files.into_iter().skip(usize::from(!given)).collect()
-        }
-        "perl" if perl_in_place(&args) => {
-            let given = args.iter().any(|a| {
-                a.strip_prefix('-')
-                    .filter(|f| !f.starts_with('-'))
-                    .is_some_and(|f| perl_cluster(f).1)
-            });
-            let files = perl_files(&args);
-            files.into_iter().skip(usize::from(!given)).collect()
-        }
-        "perl" | "node" | "ruby" => {
-            let run: Vec<String> = std::iter::once(head)
-                .chain(args.iter().copied())
-                .map(str::to_string)
-                .collect();
-            inline_program(&run)
-                .map(|code| inline_written_paths(unquote(code)))
-                .unwrap_or_default()
-        }
-        "awk" | "gawk" | "mawk" => {
-            let mut t = if awk_inplace(&args) {
-                awk_files(&args)
-            } else {
-                Vec::new()
-            };
-            t.extend(awk_printed_files(&args));
-            t
-        }
-        _ => Vec::new(),
-    };
-    out.extend(paths.into_iter().map(|p| (head, p)));
-    out
 }
 
 /// Names in an inline perl, node or ruby program that may make, change
@@ -1195,17 +1110,10 @@ pub(crate) fn inline_written_paths_for(head: &str, code: &str) -> Vec<String> {
     extract_written_literals(code)
 }
 
-/// The paths an inline program spells when it may write files: each
-/// quoted string that, past a perl open mode such as `>` or `+<`, starts
-/// at `/` or `~` or climbs with `..`. A path the program builds is not
-/// placed, as for a shell write.
-pub(crate) fn inline_written_paths(code: &str) -> Vec<String> {
-    if !INLINE_WRITE_CALLS.iter().any(|c| code.contains(c)) {
-        return Vec::new();
-    }
-    extract_written_literals(code)
-}
-
+/// The paths an inline program spells: each quoted string that, past a
+/// perl open mode such as `>` or `+<`, starts at `/` or `~` or climbs
+/// with `..`. A path the program builds is not placed, as for a shell
+/// write.
 fn extract_written_literals(code: &str) -> Vec<String> {
     program_literals(code)
         .into_iter()
@@ -1297,58 +1205,6 @@ fn program_literals(code: &str) -> Vec<String> {
         i = k + 1;
     }
     out
-}
-
-/// The literal files an awk program prints into: `print > "f"` and
-/// `printf ... >> "f"`. A `>` before a string is read as one even where
-/// it compares, so a program never hides a write as a comparison.
-fn awk_printed_files(args: &[&str]) -> Vec<String> {
-    let program = args
-        .iter()
-        .position(|a| matches!(*a, "-e" | "--source"))
-        .and_then(|i| args.get(i + 1))
-        .or_else(|| args.iter().find(|a| !a.starts_with('-')));
-    let Some(program) = program else {
-        return Vec::new();
-    };
-    let program = unquote(program);
-    let mut out = Vec::new();
-    let mut rest = program;
-    while let Some(i) = rest.find('>') {
-        let after = rest[i + 1..].trim_start_matches('>').trim_start();
-        rest = &rest[i + 1..];
-        if let Some(body) = after.strip_prefix('"') {
-            if let Some(end) = body.find('"') {
-                out.push(body[..end].to_string());
-            }
-        }
-    }
-    out
-}
-
-/// The first content write of `cmd` that goes out of `work`, with what
-/// writes it and the path it writes. A target the line does not spell out,
-/// or a relative one where the directory is not known, is not placed.
-pub(crate) fn outside_content_write(
-    cmd: &[&str],
-    look: &GuardLook<'_>,
-    links: &[(String, String)],
-    work: &std::path::Path,
-) -> Option<(String, String)> {
-    content_writes(cmd).into_iter().find_map(|(by, word)| {
-        let expanded = expand_guard(&word, look.names, look.home, look.cfg, look.data);
-        if expanded.starts_with('~') {
-            return Some((by.to_string(), expanded));
-        }
-        let at = landed(&expanded, look.cwd)?;
-        // The link `ln` makes is the write, not the file it points at.
-        let abs = if by == "ln" {
-            at
-        } else {
-            follow_links(&at, links)
-        };
-        disk::writes_outside(std::path::Path::new(&abs), Some(work)).then(|| (by.to_string(), abs))
-    })
 }
 
 /// The file a stdout redirection writes: `> i.sh`, `>i.sh`, `>>i.sh`,

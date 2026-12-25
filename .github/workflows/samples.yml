@@ -26,4 +26,4 @@ jobs:
       - run: cargo build --locked
       - run: python -m pip install -q 'cogapp==3.6.0'
       - name: cog --check
-        run: cog --check README.md AUDIT.md docs/orgmode/*.org
+        run: cog --check README.md docs/orgmode/*.org

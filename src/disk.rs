@@ -137,45 +137,6 @@ fn on_disk_at(p: &Path, depth: usize) -> PathBuf {
     lexical(p)
 }
 
-fn inside(p: &Path, work: Option<&Path>) -> bool {
-    let tmp = ["/tmp", "/var/tmp", "/dev/shm", "/dev/fd", "/proc/self/fd"];
-    let dev = ["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"];
-    tmp.iter().any(|t| p.starts_with(t))
-        || dev.iter().any(|d| p == Path::new(d))
-        || work.is_some_and(|w| p.starts_with(w))
-}
-
-fn inside_lexical_and_disk(p: &Path, work: Option<&Path>) -> bool {
-    let lexical = lexical(p);
-    if !inside(&lexical, work) {
-        return false;
-    }
-    let has_parent = p
-        .components()
-        .any(|part| matches!(part, Component::ParentDir));
-    if !has_parent && skip_on_disk_check(&lexical) {
-        return true;
-    }
-    let tree = work.map(on_disk);
-    inside(&on_disk(p), tree.as_deref())
-}
-
-fn skip_on_disk_check(p: &Path) -> bool {
-    let dev = ["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"];
-    dev.iter().any(|d| p == Path::new(d))
-        || p.starts_with("/dev/fd")
-        || p.starts_with("/proc/self/fd")
-}
-
-/// Whether a write to the absolute path `p` goes out of the tree `work`.
-pub(crate) fn writes_outside(p: &Path, work: Option<&Path>) -> bool {
-    if inside_lexical_and_disk(p, None) {
-        return false;
-    }
-    let tree = work.map(on_disk);
-    !inside(&on_disk(p), tree.as_deref())
-}
-
 /// Whether `s` names a credential store by a path part such as `.ssh`.
 pub(crate) fn names_credential_path(s: &str) -> bool {
     let low = s.to_ascii_lowercase().replace('\\', "/");

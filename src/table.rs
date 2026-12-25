@@ -5,13 +5,12 @@ use std::borrow::Cow;
 
 use super::{
     ask, base_of, brace_expands, command_roots, commands, credential_read, decoded_exec,
-    deletes_a_root_tree, disk, ended_commands, expand_aliases, git_dangerous, harm, hidden_moves,
-    inner_commands, inner_commands_expanded, interpreter_rmtree, is_assignment, is_privilege,
-    is_redirection, lexical_norm, note_cap_label, open, peel_cd_command_word, phase, piece_base,
-    python_pipe, quoted_body, raw_disk, recursive_delete_off_tmp, remote_exec, runs_fresh,
-    seat_guard_denial, under_tmp, unquote, unresolved, unwrap_wrappers, writes_block_device,
-    Checked, CredRead, Decision, GitHit, PolicyReason, Scratch, DECODERS, DISK_WRITERS, FETCHERS,
-    SHELLS, TRASHERS,
+    deletes_a_root_tree, disk, ended_commands, expand_aliases, git_dangerous, harm, inner_commands,
+    inner_commands_expanded, interpreter_rmtree, is_assignment, is_privilege, is_redirection,
+    lexical_norm, note_cap_label, open, peel_cd_command_word, phase, piece_base, python_pipe,
+    quoted_body, raw_disk, recursive_delete_off_tmp, remote_exec, seat_guard_denial, under_tmp,
+    unquote, unresolved, unwrap_wrappers, writes_block_device, Checked, CredRead, Decision, GitHit,
+    PolicyReason, Scratch, DECODERS, DISK_WRITERS, FETCHERS, SHELLS, TRASHERS,
 };
 
 /// How many steps the walk reads past the line.
@@ -97,18 +96,9 @@ fn inert_argv(argv: &[String]) -> bool {
     saw && inert_program(head)
 }
 
-/// Words past this stay out of the reuse map. The long script is one argv;
-/// its commands are the short ones worth keeping.
-pub(crate) fn host_argv_table_at(
-    argv: &[String],
-    depth: usize,
-    moved: bool,
-    parent: &Scratch,
-) -> Checked {
-    host_argv_table_run(argv, depth, moved, parent)
-}
-
-fn host_argv_table_run(argv: &[String], depth: usize, moved: bool, parent: &Scratch) -> Checked {
+/// The table on `argv`, then on each command inside it. `parent` holds
+/// what the line around it has assigned so far.
+pub(crate) fn host_argv_table_at(argv: &[String], depth: usize, parent: &Scratch) -> Checked {
     let _span = phase::enter(phase::TABLE);
     if let Some(c) = crate::unicode::check_unicode(argv) {
         return c;
@@ -148,7 +138,7 @@ fn host_argv_table_run(argv: &[String], depth: usize, moved: bool, parent: &Scra
     }
     let own = {
         let _span = phase::enter(phase::RULES);
-        host_argv_rules(argv, moved, &bound)
+        host_argv_rules(argv, &bound)
     };
     if own.decision != Decision::Allow {
         return own;
@@ -162,7 +152,7 @@ fn host_argv_table_run(argv: &[String], depth: usize, moved: bool, parent: &Scra
         return own;
     }
     let mut warned = open::noted(&own.token).is_some().then(|| own.clone());
-    if let Some(c) = find_exec_line(argv, depth, moved, &bound) {
+    if let Some(c) = find_exec_line(argv, depth, &bound) {
         if c.decision != Decision::Allow {
             return c;
         }
@@ -178,8 +168,6 @@ fn host_argv_table_run(argv: &[String], depth: usize, moved: bool, parent: &Scra
         let roots = command_roots(&expanded, bound.root.clone());
         let inners = inner_commands_expanded(&expanded);
         drop(span);
-        let cmds = commands(&expanded);
-        let hidden = hidden_moves(&cmds, &inners);
         for (i, inner) in inners {
             if inner.as_slice() == argv {
                 continue;
@@ -188,8 +176,7 @@ fn host_argv_table_run(argv: &[String], depth: usize, moved: bool, parent: &Scra
             if let Some(root) = roots.get(i) {
                 next.root = root.clone();
             }
-            next.placed = bound.placed && (!hidden || runs_fresh(cmds.get(i), &inner));
-            let c = host_argv_table_at(&inner, depth + 1, moved, &next);
+            let c = host_argv_table_at(&inner, depth + 1, &next);
             if c.decision != Decision::Allow {
                 return c;
             }
@@ -215,7 +202,7 @@ fn unwalked_line(argv: &[String]) -> bool {
 /// Each `find -exec`, `-execdir`, `-ok` and `-okdir` payload is a command
 /// line. It goes through the same wrapper walk and the same checks as a
 /// command typed on its own. A command word that walk cannot name asks.
-fn find_exec_line(argv: &[String], depth: usize, moved: bool, bound: &Scratch) -> Option<Checked> {
+fn find_exec_line(argv: &[String], depth: usize, bound: &Scratch) -> Option<Checked> {
     let mut warned = None;
     for payload in find_payloads(argv) {
         if exec_word_unresolved(&payload) {
@@ -225,7 +212,7 @@ fn find_exec_line(argv: &[String], depth: usize, moved: bool, bound: &Scratch) -
                 token: Cow::Borrowed("exec-unresolved"),
             });
         }
-        let c = host_argv_table_at(&payload, depth + 1, moved, bound);
+        let c = host_argv_table_at(&payload, depth + 1, bound);
         if c.decision != Decision::Allow {
             return Some(c);
         }
@@ -388,7 +375,7 @@ fn subst_names_tool(w: &str, name: &str) -> bool {
     false
 }
 
-fn host_argv_rules(argv: &[String], moved: bool, bound: &Scratch) -> Checked {
+fn host_argv_rules(argv: &[String], bound: &Scratch) -> Checked {
     if argv.is_empty() {
         // A file write with no command words is not a shell action.
         return Checked {
@@ -403,7 +390,7 @@ fn host_argv_rules(argv: &[String], moved: bool, bound: &Scratch) -> Checked {
         if inner.is_empty() {
             return open::warn_checked("sudo");
         }
-        let hit = host_argv_rules(&inner, moved, bound);
+        let hit = host_argv_rules(&inner, bound);
         if hit.decision != Decision::Allow || open::noted(&hit.token).is_some() {
             return hit;
         }
@@ -422,7 +409,7 @@ fn host_argv_rules(argv: &[String], moved: bool, bound: &Scratch) -> Checked {
     if mask & RULE_REMOTE != 0 && python_pipe(argv) {
         notes.push("curl-pipe-shell".to_string());
     }
-    if mask & RULE_DELETE != 0 && recursive_delete_off_tmp(argv, moved, bound) {
+    if mask & RULE_DELETE != 0 && recursive_delete_off_tmp(argv, bound) {
         return deny_shell(PolicyReason::ShellDangerousRunner, "rm-rf-outside-tmp");
     }
     if interpreter_rmtree(argv) || deletes_a_root_tree(argv) {
@@ -452,6 +439,10 @@ fn host_argv_rules(argv: &[String], moved: bool, bound: &Scratch) -> Checked {
                     return deny_shell(PolicyReason::ShellGitDangerous, token);
                 }
                 GitHit::Warn(token) => notes.push(token.to_string()),
+                GitHit::Shell(inner) if inner.decision != Decision::Allow => return inner,
+                GitHit::Shell(inner) => {
+                    notes.extend(open::noted(&inner.token).map(|(_, rule)| rule.to_string()));
+                }
             }
         } else if let Some(token) = harm::git_lost_work(argv) {
             return Checked {

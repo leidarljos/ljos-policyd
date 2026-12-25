@@ -4,9 +4,8 @@
 use std::borrow::Cow;
 
 use super::{
-    base_of, brace_expands, case_head, commands, ended_commands, inner_commands, is_assignment,
-    keyword_at, operands, output_target, peeled, plain_relative, quoted_body, shell_script,
-    shell_words, KEYWORDS, MAX_DEPTH,
+    base_of, brace_expands, case_head, ended_commands, is_assignment, keyword_at, operands,
+    output_target, quoted_body, KEYWORDS,
 };
 
 /// How many directories the commands after a `cd` that may have failed
@@ -272,28 +271,6 @@ pub(crate) fn peel_cd_command_word<'a>(mut words: &'a [&'a str]) -> &'a [&'a str
     }
 }
 
-/// A `cd`, `pushd` or `popd` that can leave the working tree: an absolute
-/// target, `~`, `-`, `..`, a variable, or none at all (home).
-pub(crate) fn leaves_tree(argv: &[String], depth: usize) -> bool {
-    let here = commands(argv).iter().any(|cmd| {
-        let b = base_of(cmd[0]);
-        if b == "popd" {
-            return true;
-        }
-        if b != "cd" && b != "pushd" {
-            return false;
-        }
-        match cmd[1..].iter().find(|a| !a.starts_with('-') || **a == "-") {
-            Some(t) => !plain_relative(t),
-            None => true,
-        }
-    });
-    here || (depth < MAX_DEPTH
-        && inner_commands(argv)
-            .iter()
-            .any(|inner| inner.as_slice() != argv && leaves_tree(inner, depth + 1)))
-}
-
 /// The directory a command on the line runs in, and the paths the line
 /// has already created there. `open` is a created path whose name the
 /// line does not show: a later relative parent may be that path.
@@ -410,28 +387,6 @@ impl Place {
             }
         }
     }
-}
-
-/// Whether a `cd`, `pushd` or `popd` the line runs is not one of the
-/// commands [`command_roots`] follows, as in a subshell or a function.
-pub(crate) fn hidden_moves(cmds: &[Vec<&str>], inners: &[(usize, Vec<String>)]) -> bool {
-    let moves = |w: Option<&str>| w.is_some_and(|w| matches!(base_of(w), "cd" | "pushd" | "popd"));
-    let shown = cmds.iter().filter(|c| moves(c.first().copied())).count();
-    let all = inners
-        .iter()
-        .filter(|(_, c)| moves(c.first().map(String::as_str)))
-        .count();
-    all != shown
-}
-
-/// Whether `inner` is the whole script a shell's `-c` runs for `cmd`. It
-/// starts where `cmd` does, whatever `cd` the script itself runs.
-pub(crate) fn runs_fresh(cmd: Option<&Vec<&str>>, inner: &[String]) -> bool {
-    let Some(cmd) = cmd else {
-        return false;
-    };
-    let owned: Vec<String> = cmd.iter().map(|s| (*s).to_string()).collect();
-    shell_script(peeled(&owned)).is_some_and(|s| shell_words(s) == inner)
 }
 
 /// Where each command of `argv` runs, in order. The entry is the directory

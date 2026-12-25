@@ -390,13 +390,38 @@ fn one_field(text: &str) -> String {
     one_piece(text).replace('\t', " ")
 }
 
+/// What a token ends with when a person ran the command: a terminal, sshd or
+/// tmux is among this process's parents ([`person_at_terminal`]).
+const BY_PERSON: &str = " ancestry=person";
+
+/// The parts of a token: `RULE` or `RULE: DETAIL`, with [`BY_PERSON`] after
+/// it when a person ran the command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Token<'a> {
+    pub(crate) rule: &'a str,
+    pub(crate) detail: &'a str,
+    pub(crate) by_person: bool,
+}
+
+impl<'a> Token<'a> {
+    pub(crate) fn read(token: &'a str) -> Self {
+        let (body, by_person) = token
+            .strip_suffix(BY_PERSON)
+            .map_or((token, false), |body| (body, true));
+        let (rule, detail) = body.split_once(": ").unwrap_or((body, ""));
+        Self {
+            rule: rule.trim(),
+            detail: detail.trim(),
+            by_person,
+        }
+    }
+}
+
 fn warning_for(token: &str) -> String {
-    let body = token.split(" ancestry=").next().unwrap_or(token).trim();
-    let name = body.split(": ").next().unwrap_or(body).trim();
-    let detail = body.split_once(": ").map(|(_, d)| d.trim()).unwrap_or("");
-    let sentence = sentence_for(name);
+    let Token { rule, detail, .. } = Token::read(token);
+    let sentence = sentence_for(rule);
     let sentence = if sentence.is_empty() {
-        name.replace('-', " ")
+        rule.replace('-', " ")
     } else {
         sentence.to_string()
     };
@@ -527,7 +552,6 @@ const RULES: &[Rule] = &[
         "git reset --hard drops uncommitted work",
         false,
     ),
-    Rule::row("git-shell-value", "git shell value", false),
     Rule::row(
         "git-stash-clear",
         "git stash clear deletes every stash entry",
@@ -645,7 +669,6 @@ const RULES: &[Rule] = &[
         "supplementary Unicode Variation Selector steganography in argv",
         false,
     ),
-    Rule::row("writes-outside", "writes outside", false),
 ];
 
 /// The rows `rules` prints, sorted by name.
@@ -654,8 +677,7 @@ pub fn rules() -> &'static [Rule] {
     RULES
 }
 
-/// The one line a caller shows for `name`. The words are the rule the
-/// README already states, shortened to a single line.
+/// The one line a caller shows for `name`.
 fn sentence_for(name: &str) -> &'static str {
     RULES
         .binary_search_by(|rule| rule.name.cmp(name))
@@ -720,7 +742,7 @@ fn annotate(checked: Checked, person_tty: Option<bool>) -> Checked {
         return checked;
     }
     Checked {
-        token: std::borrow::Cow::Owned(format!("{token} ancestry=person")),
+        token: std::borrow::Cow::Owned(format!("{token}{BY_PERSON}")),
         decision: checked.decision,
         code: checked.code,
     }
@@ -2198,6 +2220,28 @@ mod tests {
         assert_eq!(
             crate::verdict_with(&argv, &ctx),
             allow_annotation("rm-rf-outside-tmp")
+        );
+    }
+
+    #[test]
+    fn a_token_reads_into_its_rule_and_its_detail() {
+        let read = |token| {
+            let Token {
+                rule,
+                detail,
+                by_person,
+            } = Token::read(token);
+            (rule, detail, by_person)
+        };
+        assert_eq!(read("sudo"), ("sudo", "", false));
+        assert_eq!(read("sudo ancestry=person"), ("sudo", "", true));
+        assert_eq!(
+            read("reads-credential: ~/.netrc ancestry=person"),
+            ("reads-credential", "~/.netrc", true)
+        );
+        assert_eq!(
+            read("mail: to a: b ancestry=other"),
+            ("mail", "to a: b ancestry=other", false)
         );
     }
 

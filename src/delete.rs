@@ -128,9 +128,6 @@ pub(crate) struct Scratch {
     /// The tree the line was started in. Set for the line's own words,
     /// and `None` for a script file it runs, whose writes are its own.
     pub(crate) work: Option<std::path::PathBuf>,
-    /// `root` is where these words run: no `cd` the walk does not follow
-    /// came before them on the line.
-    pub(crate) placed: bool,
     /// `IFS` was assigned or `eval` ran. A variable suffix can split.
     pub(crate) ifs_assigned: bool,
     /// An `xargs -I` mark whose shown inputs are all under `/tmp`. The
@@ -580,13 +577,9 @@ fn operand_suffix_ok(rest: &str, bound: &Scratch) -> bool {
     bare_var(rest).is_some_and(|n| bound.suffixes.get(n) == Some(&true))
 }
 
-/// True when any `rm` or `rtrash` on the line deletes recursively with an
-/// operand that is neither under `/tmp` or `/var/tmp`, nor a build output
-/// directory or a top-level scratch directory ([`SCRATCH_DIRS`]) named as a
-/// plain relative path, nor a variable the same script assigns only to
-/// scratch. When the line can `cd` out of the working tree, a relative
-/// `rm -rf` of `/`, of `~` or `$HOME`, or of `/home/<user>` or `/root`.
-/// A project directory, `/tmp` and `/var` are not that.
+/// Whether an operand is the root, `~`, `$HOME`, `/home`, `/root`, or the
+/// home directory of one user. A project directory, `/tmp` and `/var` are
+/// not that.
 fn home_or_root_operand(p: &str) -> bool {
     let p = lexical_norm(unquote(p).trim_end_matches('/'));
     let p = p.trim_end_matches('/');
@@ -607,7 +600,7 @@ fn home_or_root_operand(p: &str) -> bool {
 
 /// A recursive `rm` of a tree that is not `/tmp`, `/var/tmp`, or a
 /// regenerable build directory. Abbreviated long options count.
-pub(crate) fn recursive_delete_off_tmp(argv: &[String], _moved: bool, bound: &Scratch) -> bool {
+pub(crate) fn recursive_delete_off_tmp(argv: &[String], bound: &Scratch) -> bool {
     commands(argv).iter().any(|cmd| {
         let expanded: Vec<String> = std::iter::once(cmd[0].to_string())
             .chain(
@@ -846,8 +839,7 @@ pub(crate) fn raw_disk(argv: &[String]) -> bool {
 pub(crate) const TRASHERS: &[&str] = &["rtrash", "trash", "trash-put", "gtrash", "rmtrash"];
 
 /// A recursive `rm` (with or without `-f`), or a trash command, given the
-/// root, a home directory or a system tree. `rm -r /etc` and `rtrash -r
-/// /etc` were allowed because only `-rf` counted as recursive.
+/// root or a home directory.
 pub(crate) fn deletes_a_root_tree(argv: &[String]) -> bool {
     commands(argv).iter().any(|cmd| {
         let b = base_of(cmd[0]);

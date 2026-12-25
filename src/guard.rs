@@ -1,6 +1,5 @@
-//! Writes onto the files the seat keeps for itself (the hook files, the
-//! ljos config, the global git hooks and git config), and content writes
-//! out of the work tree.
+//! Writes onto the files the seat keeps for itself: the hook files, the
+//! ljos config, the global git hooks and git config.
 
 use std::borrow::Cow;
 
@@ -9,9 +8,9 @@ use super::{
     disk, ended_commands, fetched_paths, for_literal_list, forget_loop_names, git_configs,
     git_subcommand, harm, heredoc_operator, inline_program, inline_written_paths_for,
     is_assignment, is_name, is_redirection, is_untracked, keyword_at, loop_variants, operands,
-    output_target, outside_content_write, patch_paths, perl_files, perl_in_place,
-    python_heredoc_body, quoted_body, remember_declared, sed_files, sed_in_place, tar_paths,
-    tilde_home, unzip_paths, Checked, Decision, PolicyReason, KEYWORDS,
+    output_target, patch_paths, perl_files, perl_in_place, python_heredoc_body, quoted_body,
+    remember_declared, sed_files, sed_in_place, tar_paths, tilde_home, unzip_paths, Checked,
+    Decision, PolicyReason, KEYWORDS,
 };
 
 /// Words that can write a seat file. Anything else returns before the
@@ -967,16 +966,6 @@ pub(crate) fn seat_guard_denial(argv: &[String], cwd: Option<&std::path::Path>) 
     if !may_touch_seat(argv, cwd.and_then(|p| p.to_str())) {
         return None;
     }
-    written_path_denial(argv, cwd, None)
-}
-
-/// The path walk: with no `work`, a write onto a seat file, and with
-/// one, a content write out of that tree.
-fn written_path_denial(
-    argv: &[String],
-    cwd: Option<&std::path::Path>,
-    work: Option<&std::path::Path>,
-) -> Option<Checked> {
     let guards = GuardSet::real();
     let real_home = process_home();
     let real_cfg = process_xdg("XDG_CONFIG_HOME", &real_home, ".config");
@@ -1028,21 +1017,11 @@ fn written_path_denial(
                 data: &data,
                 ..look
             };
-            let seat_hit = command_guard_hit(&cmd, &look, &mut links);
-            if let Some(path) = seat_hit.filter(|_| work.is_none()) {
+            if let Some(path) = command_guard_hit(&cmd, &look, &mut links) {
                 return Some(Checked {
                     decision: Decision::Deny,
                     code: PolicyReason::PathSensitiveDeny,
                     token: Cow::Owned(format!("seat-guard-path: {path}")),
-                });
-            }
-            if let Some((by, path)) =
-                work.and_then(|w| outside_content_write(&cmd, &look, &links, w))
-            {
-                return Some(Checked {
-                    decision: Decision::Deny,
-                    code: PolicyReason::PathOutsideWorkspace,
-                    token: Cow::Owned(format!("writes-outside: {by} with {path}")),
                 });
             }
         }
