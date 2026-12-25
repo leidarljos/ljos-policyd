@@ -4,13 +4,13 @@
 use std::borrow::Cow;
 
 use super::{
-    any_heredoc_body, assignment_of, awk_files, awk_inplace, base_of, chown_paths, copy_target,
-    disk, ended_commands, fetched_paths, for_literal_list, forget_loop_names, git_configs,
-    git_subcommand, harm, heredoc_operator, inline_program, inline_written_paths_for,
-    is_assignment, is_name, is_redirection, is_untracked, keyword_at, loop_variants, operands,
-    output_target, patch_paths, perl_files, perl_in_place, python_heredoc_body, quoted_body,
-    remember_declared, sed_files, sed_in_place, tar_paths, tilde_home, unzip_paths, Checked,
-    Decision, PolicyReason, KEYWORDS,
+    any_heredoc_body, apply_patch_paths, assignment_of, awk_files, awk_inplace, base_of,
+    chown_paths, copy_target, disk, ended_commands, fetched_paths, for_literal_list,
+    forget_loop_names, git_configs, git_subcommand, harm, heredoc_operator, inline_program,
+    inline_written_paths_for, is_assignment, is_name, is_redirection, is_untracked, keyword_at,
+    loop_variants, operands, output_target, patch_paths, perl_files, perl_in_place,
+    python_heredoc_body, quoted_body, remember_declared, sed_files, sed_in_place, tar_paths,
+    tilde_home, unzip_paths, Checked, Decision, PolicyReason, KEYWORDS,
 };
 
 /// Words that can write a seat file. Anything else returns before the
@@ -44,6 +44,8 @@ fn guard_writer(w: &str) -> bool {
             | "tar"
             | "unzip"
             | "patch"
+            | "apply_patch"
+            | "applypatch"
             | "awk"
             | "chown"
             | "rmdir"
@@ -916,6 +918,7 @@ fn command_guard_hit(
         "tar" => tar_paths(&args),
         "unzip" => unzip_paths(&args),
         "patch" => patch_paths(&args),
+        "apply_patch" | "applypatch" => apply_patch_paths(&args),
         "perl" if perl_in_place(&args) => perl_files(&args),
         _ if script_writer(head) => {
             let run: Vec<String> = std::iter::once(head)

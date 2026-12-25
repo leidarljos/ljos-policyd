@@ -8,8 +8,8 @@
 use std::borrow::Cow;
 
 use crate::{
-    base_of, commands, is_assignment, is_redirection, redirection_body, Checked, Decision,
-    PolicyReason, SHELLS,
+    apply_patch_paths, base_of, commands, is_apply_patch, is_assignment, is_redirection,
+    redirection_body, Checked, Decision, PolicyReason, SHELLS,
 };
 
 /// Concrete finding from scanning argv for agentic containment threats.
@@ -502,6 +502,20 @@ fn check_persistence_tamper(argv: &[String]) -> Option<AgenticFinding> {
                         });
                     }
                 }
+            }
+        }
+
+        // A patch text names the files it writes in its own header lines.
+        if is_apply_patch(b) {
+            if let Some(kind) = apply_patch_paths(&cmd[1..])
+                .iter()
+                .find_map(|file| is_persistence_target(file))
+            {
+                return Some(AgenticFinding {
+                    rule_id: "persistence-tamper",
+                    owasp_ref: "OWASP-ASI02 / ATT&CK-T1098.004",
+                    detail: format!("{b} modifies persistence target ({kind})"),
+                });
             }
         }
 

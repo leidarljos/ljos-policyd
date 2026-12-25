@@ -1,7 +1,9 @@
 //! The files a command writes: archives, patches, in-place edits, copies,
 //! redirections, and inline programs.
 
-use super::{bare_words, base_of, command_at, quoted_strings, saved_name, text_operator};
+use super::{
+    any_heredoc_body, bare_words, base_of, command_at, quoted_strings, saved_name, text_operator,
+};
 
 /// Paths a `tar` extract writes into, or the archive a `tar -c` creates.
 /// A named member is joined onto the `-C` directory in effect for it.
@@ -151,6 +153,44 @@ pub(crate) fn unzip_paths(args: &[&str]) -> Vec<String> {
     } else {
         members.iter().map(|m| join_member(&dir, m)).collect()
     }
+}
+
+/// The program that applies a `*** Begin Patch` text, by either name.
+pub(crate) fn is_apply_patch(name: &str) -> bool {
+    matches!(name, "apply_patch" | "applypatch")
+}
+
+/// The file a header line of such a text names: one the program adds,
+/// changes, deletes or moves a file to.
+pub(crate) fn patch_header(line: &str) -> Option<&str> {
+    [
+        "*** Add File:",
+        "*** Update File:",
+        "*** Delete File:",
+        "*** Move to:",
+    ]
+    .iter()
+    .find_map(|h| line.trim().strip_prefix(h))
+    .map(str::trim)
+    .filter(|p| !p.is_empty())
+}
+
+/// The files an `apply_patch` call writes. The text is an argument, or a
+/// here-document this command or the one that pipes into it opens, so
+/// each one of the line is read.
+pub(crate) fn apply_patch_paths(args: &[&str]) -> Vec<String> {
+    let files = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter_map(patch_header)
+            .map(ToString::to_string)
+            .collect()
+    };
+    let mut out: Vec<String> = args.iter().flat_map(|a| files(a)).collect();
+    any_heredoc_body(|body| {
+        out.extend(files(body));
+        false
+    });
+    out
 }
 
 pub(crate) fn patch_paths(args: &[&str]) -> Vec<String> {

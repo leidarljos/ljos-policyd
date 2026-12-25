@@ -183,7 +183,7 @@ fn command_rereads(cmd: &[&str]) -> bool {
 }
 
 /// A program outside the system's own directories.
-fn named_by_path(head: &str) -> bool {
+pub(crate) fn named_by_path(head: &str) -> bool {
     head.contains('/')
         && !["/bin/", "/sbin/", "/usr/"]
             .iter()

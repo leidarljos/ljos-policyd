@@ -2,11 +2,11 @@
 //! bodies.
 
 use super::{
-    base_of, braced, git_subcommand, heredoc_at, heredoc_end, heredoc_substitutions, is_assignment,
-    is_redirection, nested_end, operator_word, program_word, quoted_operator, redirection_body,
-    remember_text, shell_script, shell_words, spelled, starts_comment, stdin_interpreter,
-    stdin_runner, unwrap_wrappers, without_redirections, word_may_name_shell, HEREDOC_RAW,
-    MAX_DEPTH, RUNNERS, SHELLS, WRAPPERS,
+    base_of, braced, git_subcommand, heredoc_at, heredoc_end, heredoc_substitutions,
+    is_apply_patch, is_assignment, is_redirection, named_by_path, nested_end, operator_word,
+    patch_header, program_word, quoted_operator, redirection_body, remember_text, shell_script,
+    shell_words, spelled, starts_comment, stdin_interpreter, stdin_runner, unwrap_wrappers,
+    without_redirections, word_may_name_shell, HEREDOC_RAW, MAX_DEPTH, RUNNERS, SHELLS, WRAPPERS,
 };
 
 /// Whether the commands on the line that opened a here-document only
@@ -115,9 +115,10 @@ pub(crate) fn heredoc_fed_to_python(line: &[String]) -> bool {
 }
 
 /// A here-document is data when every stage that receives it is `cat`,
-/// `tee`, `patch`, `git commit -F -`, `git apply`, or `printf` redirected
-/// into a file. A shell, an interpreter, `eval`, `ssh`, `xargs`, or any
-/// other reader is still checked.
+/// `tee`, `patch`, `apply_patch`, `git commit -F -`, `git apply`, `git am`,
+/// a request or an issue of `gh` or `glab`, or `printf` redirected into a
+/// file. A shell, an interpreter, `eval`, `ssh`, `xargs`, or any other
+/// reader is still checked.
 fn heredoc_fed_to_writer(line: &[String]) -> bool {
     let list = |w: &String| matches!(w.as_str(), ";" | "&&" | "||" | "&");
     let opens = |w: &String| heredoc_operator(w).is_some();
@@ -142,13 +143,38 @@ fn stage_is_file_writer(cmd: &[String]) -> bool {
     let head = cmd
         .iter()
         .find(|w| !is_assignment(w) && !is_redirection(w))
-        .map_or("", |w| base_of(w));
-    match head {
+        .map_or("", String::as_str);
+    match base_of(head) {
         "cat" | "tee" | "patch" => true,
         "printf" => file_redirect(cmd),
-        "git" => git_commit_message(cmd) || git_apply_stdin(cmd),
+        "git" => git_commit_message(cmd) || git_reads_patch(cmd),
+        // By a path of the tree, these are some program of that name.
+        _ if named_by_path(head) => false,
+        "apply_patch" | "applypatch" => true,
+        "gh" | "glab" => forge_text(cmd),
         _ => false,
     }
+}
+
+/// `gh` and `glab` send the text of a request, an issue, a release, a
+/// snippet or an API call to the forge. An extension, an alias and
+/// `gh codespace ssh` may hand it to any program.
+fn forge_text(cmd: &[String]) -> bool {
+    let mut words = cmd
+        .iter()
+        .skip_while(|w| !matches!(base_of(w), "gh" | "glab"))
+        .skip(1);
+    while let Some(w) = words.next() {
+        if matches!(w.as_str(), "-R" | "--repo" | "--hostname") {
+            words.next();
+        } else if !w.starts_with('-') {
+            return matches!(
+                w.as_str(),
+                "pr" | "mr" | "issue" | "release" | "gist" | "snippet" | "api"
+            );
+        }
+    }
+    false
 }
 
 /// Whether a stage hands what it reads to a command: `tee >(sh)`, or
@@ -157,12 +183,13 @@ fn feeds_a_command(cmd: &[String]) -> bool {
     cmd.iter().any(|w| redirection_body(w).starts_with(">("))
 }
 
-/// `git apply` reads diff data from stdin or a here-document, never shell.
-fn git_apply_stdin(cmd: &[String]) -> bool {
+/// `git apply` reads a diff and `git am` a mailbox from stdin or a
+/// here-document, never shell.
+fn git_reads_patch(cmd: &[String]) -> bool {
     let Some(at) = cmd.iter().position(|w| base_of(w) == "git") else {
         return false;
     };
-    git_subcommand(&cmd[at..]).is_some_and(|(sub, _)| sub == "apply")
+    git_subcommand(&cmd[at..]).is_some_and(|(sub, _)| matches!(sub, "apply" | "am"))
 }
 
 /// `git commit -F -` reads the message from stdin or a here-document.
@@ -310,9 +337,9 @@ fn elide_data_at(script: &str, depth: usize) -> String {
 
 /// Copy the here-document whose body starts at `at` and return where it
 /// ends. `words` are those of the line that opens it. A body only a file
-/// writer reads is left out, one a shell or an unknown runner reads is a
-/// script of its own, and any other is copied as written. A body the script
-/// does not close is copied too.
+/// writer reads is left out, but for the files a patch names. One a shell
+/// or an unknown runner reads is a script of its own, and any other is
+/// copied as written. A body the script does not close is copied too.
 fn copy_heredoc(
     chars: &[char],
     at: usize,
@@ -326,12 +353,18 @@ fn copy_heredoc(
         return chars.len();
     };
     let body: String = chars[at..body_end].iter().collect();
-    if !(*quoted && heredoc_fed_to_writer(words)) {
-        if heredoc_read_as_text(words) {
-            out.push_str(&body);
-        } else {
-            out.push_str(&elide_data_at(&body, depth + 1));
+    if *quoted && heredoc_fed_to_writer(words) {
+        // The files a patch writes stay, for the rules that guard them.
+        if words.iter().any(|w| is_apply_patch(w)) {
+            for line in body.lines().filter(|l| patch_header(l).is_some()) {
+                out.push_str(line);
+                out.push('\n');
+            }
         }
+    } else if heredoc_read_as_text(words) {
+        out.push_str(&body);
+    } else {
+        out.push_str(&elide_data_at(&body, depth + 1));
     }
     out.extend(&chars[body_end..end]);
     end
