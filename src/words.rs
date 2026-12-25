@@ -347,6 +347,13 @@ impl Operators {
         self.first.is_some() && self.end == word.len()
     }
 
+    /// Whether a bare `<` or `>` after `word` starts a word of its own: it
+    /// goes on with no operator (`>>`), and `word` names no descriptor in
+    /// front of it, as in `2>`, `{fd}<` and `&>`.
+    fn starts_after(&self, word: &str, quoted: bool) -> bool {
+        !self.just_closed(word) && (quoted || redirection_body(&format!("{word}>")) != ">")
+    }
+
     /// How many of the characters that make `word` a redirection, past
     /// its descriptor, are bare. None makes it an argument.
     fn leading(&self, word: &str) -> usize {
@@ -362,8 +369,9 @@ impl Operators {
 /// backslash and the newline after it drop out, a `#` that starts a word
 /// comments out the rest of its line, and `;`, `&&`, `||`, `|` and `&`
 /// stand as words of their own, with `|&` as `|`. The `&` of a redirection
-/// (`2>&1`, `<&3`, `&>log`) stays in its word. A double-quoted `$name` or
-/// `${name}` keeps its quotes so a later split can tell `"$x"` from `$x`.
+/// (`2>&1`, `<&3`, `&>log`) stays in its word, and a word in front of one
+/// ends there: `x>log` is `x >log`. A double-quoted `$name` or `${name}`
+/// keeps its quotes so a later split can tell `"$x"` from `$x`.
 pub(crate) fn shell_words(script: &str) -> Vec<String> {
     let _span = phase::enter(phase::SHELL_WORDS);
     let chars: Vec<char> = script.chars().collect();
@@ -509,7 +517,14 @@ pub(crate) fn shell_words(script: &str) -> Vec<String> {
                     out.push(";".to_string());
                 }
             }
-            c if !single && !double && (c.is_whitespace() || matches!(c, ';' | '|' | '&')) => {
+            c if !single
+                && !double
+                && (c.is_whitespace()
+                    || matches!(c, ';' | '|' | '&')
+                    || (word
+                        && matches!(c, '<' | '>')
+                        && operators.starts_after(&cur, quoted))) =>
+            {
                 if word {
                     spelled(&cur, !std::mem::take(&mut bare));
                     braced(&cur, std::mem::take(&mut bare_brace));
@@ -522,6 +537,11 @@ pub(crate) fn shell_words(script: &str) -> Vec<String> {
                         &mut want_delim,
                     );
                     word = false;
+                }
+                // `x>file` and `x&>file` are `x` and a redirection.
+                if matches!(c, '<' | '>') || (c == '&' && chars.get(i) == Some(&'>')) {
+                    i -= 1;
+                    continue;
                 }
                 if matches!(c, '\n' | '\r') {
                     out.push(";".to_string());
