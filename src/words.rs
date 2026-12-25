@@ -3,7 +3,7 @@
 use super::{
     bare_brace_word, braced, closed_word, heredoc_name, heredoc_operator, is_name, mark_brace_over,
     nested_end, note_cap_label, opens_nested, operator_word, phase, redirection_body, spelled,
-    take_brace_over, take_heredoc_bodies, EXPANDS,
+    take_brace_over, take_heredoc_bodies, OpenHeredoc, EXPANDS,
 };
 
 /// Alternatives built while recognizing one brace.
@@ -384,9 +384,10 @@ pub(crate) fn shell_words(script: &str) -> Vec<String> {
     // Here-documents opened on the command just finished, read from the
     // next line. A body is not the script that follows it: a quote in
     // help text would otherwise swallow the rest of the file.
-    let mut pending: std::collections::VecDeque<(String, bool, bool)> =
-        std::collections::VecDeque::new();
+    let mut pending: std::collections::VecDeque<OpenHeredoc> = std::collections::VecDeque::new();
     let mut want_delim: Option<bool> = None;
+    // How many here-documents of the script each delimiter has closed.
+    let mut closed = std::collections::HashMap::new();
     // The word has a quote or a backslash in it, as a here-document
     // delimiter that turns expansion off in its body does.
     let mut quoted = false;
@@ -524,7 +525,8 @@ pub(crate) fn shell_words(script: &str) -> Vec<String> {
                 }
                 if matches!(c, '\n' | '\r') {
                     out.push(";".to_string());
-                    take_heredoc_bodies(&chars, &mut i, &mut out, &mut pending, line_start);
+                    let opened = std::mem::take(&mut pending);
+                    take_heredoc_bodies(&chars, &mut i, &mut out, opened, line_start, &mut closed);
                     line_start = out.len();
                     continue;
                 }
@@ -570,7 +572,7 @@ pub(crate) fn shell_words(script: &str) -> Vec<String> {
             &mut want_delim,
         );
     }
-    take_heredoc_bodies(&chars, &mut i, &mut out, &mut pending, line_start);
+    take_heredoc_bodies(&chars, &mut i, &mut out, pending, line_start, &mut closed);
     out
 }
 
@@ -583,24 +585,25 @@ fn finish_word(
     quoted: bool,
     operators: &Operators,
     out: &mut Vec<String>,
-    pending: &mut std::collections::VecDeque<(String, bool, bool)>,
+    pending: &mut std::collections::VecDeque<OpenHeredoc>,
     want_delim: &mut Option<bool>,
 ) {
     let bare = operators.leading(&w);
     operator_word(&w, bare == 0);
     let w = closed_word(w);
-    if let Some(tabs) = want_delim.take() {
-        let name = heredoc_name(&w);
-        pending.push_back((name, tabs, quoted));
-        out.push(w);
-        return;
-    }
-    if let Some((delim, tabs)) = heredoc_operator(&w).filter(|_| bare >= 2) {
-        if delim.is_empty() {
-            *want_delim = Some(tabs);
-        } else {
-            pending.push_back((delim, tabs, quoted));
-        }
+    let doc = match want_delim.take() {
+        Some(tabs) => Some((heredoc_name(&w), tabs)),
+        None => heredoc_operator(&w).filter(|_| bare >= 2),
+    };
+    match doc {
+        Some((delim, tabs)) if delim.is_empty() => *want_delim = Some(tabs),
+        Some((delim, tabs)) => pending.push_back(OpenHeredoc {
+            delim,
+            tabs,
+            quoted,
+            at: out.len(),
+        }),
+        None => {}
     }
     out.push(w);
 }

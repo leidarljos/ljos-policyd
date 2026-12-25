@@ -3409,6 +3409,9 @@ fn every_python_here_document_of_a_line_is_judged() {
         format!("{run}\npython3 - <<'EOF'\nprint(1)\nEOF"),
         format!("python3 - <<'EOF'\nprint(1)\nEOF\n{run}"),
         format!("{run}\ncat > notes.txt <<'EOF'\ndone\nEOF"),
+        format!("python3 - <<'EOF'; {run}").replacen("\nimport", "\nprint(1)\nEOF\nimport", 1),
+        format!("bash <<'END'\npython3 - <<'EOF'\nprint(1)\nEOF\n{run}\nEND"),
+        format!("x=$({run}\n)\npython3 - <<'EOF'\nprint(1)\nEOF"),
     ] {
         let got = v(&["bash", "-c", &bad]);
         assert!(
@@ -3416,6 +3419,26 @@ fn every_python_here_document_of_a_line_is_judged() {
             "{bad} -> {got}"
         );
     }
+}
+
+/// A script may close many here-documents with one word. Each python still
+/// gets the body that is its own, so none is read once for every other.
+#[test]
+fn each_python_command_gets_its_own_here_document() {
+    let line = "python3 - <<'EOF'\nprint(1)\nEOF\n\
+                python3 - <<'EOF'; python3 - << 'EOF'\nprint(2)\nEOF\nprint(3)\nEOF";
+    start_line(&[]);
+    let words = shell_words(line);
+    let bodies: Vec<Vec<(String, bool)>> = commands(&words)
+        .iter()
+        .filter(|cmd| cmd.first() == Some(&"python3"))
+        .map(|cmd| {
+            let cmd: Vec<String> = cmd.iter().map(|w| (*w).to_string()).collect();
+            python_heredocs(&cmd)
+        })
+        .collect();
+    let own = |n: u8| vec![(format!("print({n})\n"), true)];
+    assert_eq!(bodies, [own(1), own(2), own(3)]);
 }
 
 /// A program in a here-document that writes a cron file or a hook by a path

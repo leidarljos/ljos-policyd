@@ -473,26 +473,49 @@ pub(crate) fn heredoc_name(w: &str) -> String {
     name
 }
 
-/// Read each pending here-document from the raw lines at `i`. The body
-/// is tokenized on its own, so a quote in it stops at the delimiter
-/// line. The delimiter is then a word of its own, which is how
-/// [`heredoc_bodies`] finds the body.
+/// A here-document whose body the splitter has yet to read.
+pub(crate) struct OpenHeredoc {
+    pub(crate) delim: String,
+    /// `<<-`: leading tabs of each line drop out.
+    pub(crate) tabs: bool,
+    /// Whether the delimiter had a quote, which turns expansion off.
+    pub(crate) quoted: bool,
+    /// Which word of the line names the delimiter.
+    pub(crate) at: usize,
+}
+
+/// Read each here-document the line opened from the raw lines at `i`. The
+/// body is tokenized on its own, so a quote in it stops at the delimiter
+/// line. The delimiter is then a word of its own. A script may close several
+/// here-documents with one word. From the second on, the delimiter gets a
+/// number, where the line opens and closes it and in [`HEREDOC_RAW`], so a
+/// command names its own body.
 pub(crate) fn take_heredoc_bodies(
     chars: &[char],
     i: &mut usize,
     out: &mut Vec<String>,
-    pending: &mut std::collections::VecDeque<(String, bool, bool)>,
+    opened: std::collections::VecDeque<OpenHeredoc>,
     line_start: usize,
+    closed: &mut std::collections::HashMap<String, usize>,
 ) {
+    if opened.is_empty() {
+        return;
+    }
     let opener = &out[line_start.min(out.len())..];
-    let text = !pending.is_empty() && heredoc_read_as_text(opener);
-    let data = !pending.is_empty() && heredoc_fed_to_writer(opener);
-    let py_stdin = !pending.is_empty() && heredoc_fed_to_python(opener);
+    let text = heredoc_read_as_text(opener);
+    let data = heredoc_fed_to_writer(opener);
+    let py_stdin = heredoc_fed_to_python(opener);
     // Same reader set as the substitution scan: a shell or any program
     // that does not read the body as plain text. Python stdin bodies are
     // held in HEREDOC_RAW and checked as Python, never split as shell.
-    let runs_script = !pending.is_empty() && !py_stdin && (heredoc_runs_script(opener) || !text);
-    while let Some((delim, tabs, quoted)) = pending.pop_front() {
+    let runs_script = !py_stdin && (heredoc_runs_script(opener) || !text);
+    for doc in opened {
+        let OpenHeredoc {
+            mut delim,
+            tabs,
+            quoted,
+            at,
+        } = doc;
         let mut body = String::new();
         loop {
             if *i >= chars.len() {
@@ -518,6 +541,13 @@ pub(crate) fn take_heredoc_bodies(
             }
             body.push_str(&line);
             body.push('\n');
+        }
+        let nth = closed.entry(delim.clone()).or_insert(0);
+        *nth += 1;
+        if *nth > 1 {
+            let number = format!("#{nth}");
+            out[at].push_str(&number);
+            delim.push_str(&number);
         }
         // A quoted delimiter expands nothing, and neither does a body with no
         // `$`, backtick or backslash.
@@ -595,9 +625,9 @@ fn python_reads_stdin(cmd: &[String]) -> bool {
 /// The bodies of the here-documents a `python` reading stdin may run,
 /// pulled from [`HEREDOC_RAW`] so Python syntax (`>`, `->`, quotes) is
 /// checked as Python rather than split as shell words, each with whether
-/// the shell leaves it as written. A line can close several bodies with one
-/// delimiter, and the command does not say which is its own, so it gets
-/// all but those a file writer reads.
+/// the shell leaves it as written. A script inside the line may close one
+/// with the same word, and the command does not say which is its own, so it
+/// gets all but those a file writer reads.
 pub(crate) fn python_heredocs(cmd: &[String]) -> Vec<(String, bool)> {
     if !python_reads_stdin(cmd) {
         return Vec::new();
