@@ -650,7 +650,7 @@ fn is_string_property(name: &str) -> bool {
 
 /// PEP 3131 names, plus any other non-ASCII byte. A combining mark stays in
 /// the name so `e\u{0301}str` does not truncate to `str`.
-fn is_py_ident_char(c: char) -> bool {
+pub(crate) fn is_py_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || !c.is_ascii()
 }
 
@@ -942,7 +942,7 @@ fn match_paren(chars: &[char], close_at: usize) -> Option<(usize, bool)> {
     None
 }
 
-fn is_fstring_prefix(chars: &[char], quote_at: usize) -> bool {
+pub(crate) fn is_fstring_prefix(chars: &[char], quote_at: usize) -> bool {
     let mut k = quote_at;
     while k > 0 {
         let c = chars[k - 1];
@@ -963,7 +963,7 @@ fn is_fstring_prefix(chars: &[char], quote_at: usize) -> bool {
     }
 }
 
-fn skip_py_string(
+pub(crate) fn skip_py_string(
     chars: &[char],
     quote_at: usize,
     is_fstring: bool,

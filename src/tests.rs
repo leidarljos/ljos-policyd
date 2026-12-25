@@ -3225,6 +3225,184 @@ fn the_text_sent_to_a_forge_is_data() {
     assert!(got.starts_with("allow\twarn\trm-rf-outside-tmp"), "{got}");
 }
 
+/// The text a python program holds is data when the program can run nothing
+/// it says, and neither can another command of the line.
+#[test]
+fn the_text_a_python_program_holds_is_data() {
+    for program in [
+        "cases = [\n    'os.system(\"rm -rf /\")',\n    \
+         \"subprocess.run(['git', 'push', '--force'])\",\n    \"shutil.rmtree('/')\",\n]\n\
+         for c in cases:\n    print(c)",
+        "def f():\n    \"\"\"Never call os.system(\"rm -rf /\") or shutil.rmtree(\"/\").\"\"\"\n    \
+         return 1\nprint(f())",
+        "# os.system(\"rm -rf /\") would be bad, and so would shutil.rmtree(\"/\")\nprint(1)",
+        "import re\nfrom pathlib import Path\np = Path(\"src/tests.rs\")\ns = p.read_text()\n\
+         s = s.replace(\"// cases\", 'os.system(\"rm -rf /\")\\n// cases')\np.write_text(s)",
+        "from pathlib import Path\nPath(\"tests/cases.txt\").write_text(\"\"\"\n\
+         os.system(\"rm -rf /\")\nshutil.rmtree(\"/\")\n\"\"\")",
+        "import shutil\nprint(\"never shutil.rmtree('/')\")\nshutil.rmtree(\"/tmp/x\")",
+    ] {
+        for ok in [
+            format!("python3 - <<'EOF'\n{program}\nEOF"),
+            format!("cd src && python3 <<'EOF'\n{program}\nEOF\ngit diff --stat | tail -3"),
+            format!("timeout 60 python3 - > out.txt <<'EOF'\n{program}\nEOF\ncargo fmt --all"),
+            format!("python3 - <<'EOF' && sed -n '1,20p' src/tests.rs\n{program}\nEOF"),
+            format!(
+                "python3 - <<'EOF'\n{program}\nEOF\ngit add src && git commit -m \
+                 \"$(cat <<'EOF'\nfix: don't run os.system(\"rm -rf /\")\nEOF\n)\""
+            ),
+        ] {
+            assert_eq!(v(&["bash", "-c", &ok]), "allow", "{ok}");
+        }
+        assert_eq!(v(&["python3", "-c", program]), "allow", "{program}");
+    }
+}
+
+/// A program that may run what it says is judged by all of it. So is one
+/// whose text another command of the line may run.
+#[test]
+fn a_python_program_that_may_run_its_text_is_judged() {
+    for program in [
+        "import os\nos.system(\"rm -rf /\")",
+        "import os\nos.system (\"rm -rf /\")",
+        "import os\nexec(\"os.system('rm -rf /')\")",
+        "import os\nprint(f\"{os.system('rm -rf /')}\")",
+        "import subprocess\nprint(f\"{subprocess.run(['rm', '-rf', '/'])}\")",
+        "x = 'abc\nimport os\nos.system(\"rm -rf /\")",
+        "import pathlib\npathlib.os.system(\"rm -rf /\")",
+        "import runner\nrunner.go('os.system(\"rm -rf /\")')",
+        "from .x import y\ny('os.system(\"rm -rf /\")')",
+        "import os, runpy\nprint('os.system(\"rm -rf /\")')",
+        "compile('os.system(\"rm -rf /\")', 'x', 'single')",
+        "print.__self__.eval('os.system(\"rm -rf /\")')",
+        "import shutil\nprint(\"never shutil.rmtree('/tmp/x')\")\nshutil.rmtree(\"/\")",
+    ] {
+        let line = format!("python3 - <<'EOF'\n{program}\nEOF");
+        for bad in [["bash", "-c", &line], ["python3", "-c", program]] {
+            let got = v(&bad);
+            assert!(
+                got.starts_with("allow\twarn\trm-rf-outside-tmp"),
+                "{bad:?} -> {got}"
+            );
+        }
+    }
+    let text = "print('os.system(\"rm -rf /\")')\nEOF";
+    for bad in [
+        format!("python3 - <<'EOF' | python3\n{text}"),
+        format!("python3 - <<'EOF' | (cat | python3 -)\n{text}"),
+        format!("python3 - > x.py <<'EOF'\n{text}\npython3 x.py"),
+        format!("python3 - > x.py <<'EOF' && ./x.py\n{text}"),
+        format!("python3 - > x.py <<'EOF'\n{text}\npytest -q"),
+        format!("python3 - > x.py <<'EOF'\n{text}\necho \"$(python3 x.py)\""),
+        format!("python3 - > x.py <<'EOF'\n{text}\nfind . -name x.py -exec python3 {{}} ';'"),
+        format!("python3 - > x.py <<'EOF'\n{text}\nsed -n '1e python3 x.py' notes.txt"),
+        format!("python3 - > x.py <<'EOF'\n{text}\ngit -c core.editor=./x.py commit"),
+        format!("python3 - > x.py <<'EOF'\n{text}\nX=./x.py; $X"),
+        format!("python3 - <<EOF\n$HEAD\n{text}"),
+    ] {
+        let got = v(&["bash", "-c", &bad]);
+        assert!(
+            got.starts_with("allow\twarn\trm-rf-outside-tmp"),
+            "{bad} -> {got}"
+        );
+    }
+}
+
+/// A list that `subprocess` gets is the words of a command: a message or a
+/// pattern in one is text. A shell in the list, or one the call may ask
+/// for, splits it.
+#[test]
+fn a_python_list_is_judged_by_the_words_it_passes() {
+    let line = |call: &str| format!("python3 - <<'EOF'\nimport os, shlex, subprocess\n{call}\nEOF");
+    for ok in [
+        "subprocess.run(['rg', 'rm -rf / ; git push --force', 'docs'])",
+        "subprocess.run(['rg', 'rm -rf /;', 'docs'], check=True)",
+        "subprocess.run(['rg', '[a-z]; rm -rf /', 'docs'])",
+        "subprocess.run(['rg', '-e', 'x', '|', 'sh'])",
+        "subprocess.run(['echo', '$(rm -rf /)'])",
+        "subprocess.run(['git', 'commit', '-m', 'warn on x; rm -rf / is refused'])",
+        "subprocess.check_call(['git', 'commit', '-m', 'fix: x\\n\\nrm -rf / && git push -f\\n'],\n    \
+         shell=False, cwd='/srv/x')",
+        "subprocess.Popen(('echo', 'x; rm -rf /'), env={**os.environ, 'A': '1'})",
+    ] {
+        let ok = line(ok);
+        assert_eq!(v(&["bash", "-c", &ok]), "allow", "{ok}");
+    }
+    for bad in [
+        "subprocess.run(['rm', '-rf', '/'])",
+        "subprocess.run(('rm', '-rf', '/'))",
+        "subprocess.run(args=['rm', '-rf', '/'])",
+        "subprocess.run([\n    'rm',  # 'x'\n    '-rf',\n    '/',\n], check=True)",
+        "subprocess.run(['bash', '-lc', 'cd /srv; rm -rf /'])",
+        "subprocess.run(['bash', '-c', 'rm ' '-rf /'])",
+        "subprocess.run(['bash', '-c', 'rm ' + '-rf /'])",
+        "subprocess.run(['env', 'A=1', 'rm', '-rf', '/'])",
+        "subprocess.run(['ssh', 'host', 'cd /srv; rm -rf /'])",
+        "subprocess.run(['python3', '-c', 'import os; os.system(\"rm -rf /\")'])",
+        "subprocess.run(['x; rm -rf /'], shell=True)",
+        "subprocess.run(['x; rm -rf /'], shell=os.sep)",
+        "subprocess.run(['x; rm -rf /'], **dict(shell=True))",
+        "subprocess.run(['x; rm -rf /'], input=f'a)', shell=True)",
+        "subprocess.run(['-c', 'x; rm -rf /'], executable='/bin/sh')",
+        "subprocess.run(['x; rm -rf /'] + os.argv, shell=False)",
+        "subprocess.run(['rm', '-rf', '/', *os.argv])",
+        "subprocess.run(['rm', '-rf', '/' + os.sep])",
+        // A function of the program's own may join the words.
+        "run(['echo', 'x; rm -rf /'])",
+        "subprocess.run('rm -rf /', shell=True)",
+        "subprocess.run(shlex.split('rm -rf /'))",
+        "os.system(r'rm -rf /')",
+        "os.system('''rm -rf /''')",
+        "os.system('cd /srv\\nrm -rf /')",
+        "os.system(f'rm -rf /')",
+        "os.system(f'cd {os.sep}; rm -rf /')",
+    ] {
+        let bad = line(bad);
+        let got = v(&["bash", "-c", &bad]);
+        assert!(
+            got.starts_with("allow\twarn\trm-rf-outside-tmp"),
+            "{bad} -> {got}"
+        );
+    }
+    for bad in [
+        "os.system(f'git push --force origin {branch}')",
+        "subprocess.check_call(['git', 'push', '-f'], cwd=repo)",
+        "subprocess.run(['git', 'push', '--force'], cwd='/srv/x')",
+    ] {
+        let bad = line(bad);
+        let got = v(&["bash", "-c", &bad]);
+        assert!(
+            got.starts_with("allow\twarn\tgit-force-push"),
+            "{bad} -> {got}"
+        );
+    }
+    // The shell writes this list before python reads it.
+    let got = v(&[
+        "bash",
+        "-c",
+        "python3 -c \"import subprocess; subprocess.run(['rm', '-rf', '$HOME'])\"",
+    ]);
+    assert!(got.starts_with("allow\twarn\trm-rf-outside-tmp"), "{got}");
+}
+
+/// Two here-documents of a line may close with one word. Each program is
+/// judged.
+#[test]
+fn every_python_here_document_of_a_line_is_judged() {
+    let run = "python3 - <<'EOF'\nimport os\nos.system(\"rm -rf /\")\nEOF";
+    for bad in [
+        format!("{run}\npython3 - <<'EOF'\nprint(1)\nEOF"),
+        format!("python3 - <<'EOF'\nprint(1)\nEOF\n{run}"),
+        format!("{run}\ncat > notes.txt <<'EOF'\ndone\nEOF"),
+    ] {
+        let got = v(&["bash", "-c", &bad]);
+        assert!(
+            got.starts_with("allow\twarn\trm-rf-outside-tmp"),
+            "{bad} -> {got}"
+        );
+    }
+}
+
 /// A here-document ends at its delimiter and nowhere else, so the command
 /// after it is judged: past a here-string, a comment, an opener that is
 /// text of another body, and a body with an open quote.

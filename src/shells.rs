@@ -2,8 +2,10 @@
 //! operand, a process substitution, stdin, and inline code.
 
 use super::{
-    base_of, commands, interpreter_flag, is_redirection, opened_word, operands, redirection_body,
-    shell_words, split_env_strings, unwrap_wrappers, CONTAINER_VALUED, EXPANDS, SHELLS, SPELLED,
+    base_of, call_args, call_shape, call_text, commands, interpreter_flag, is_python,
+    is_redirection, line_passes, opened_word, operands, python_command, python_heredocs,
+    redirection_body, shell_words, split_env_strings, unwrap_wrappers, Handed, CONTAINER_VALUED,
+    EXPANDS, SHELLS, SPELLED,
 };
 
 /// The script a shell runs with `-c` (or a flag cluster holding `c`, such as
@@ -647,8 +649,38 @@ pub(crate) const INTERPRETERS: &[(&str, &str)] = &[
     ("bun", "-e"),
 ];
 
+/// A program the line spells.
+pub(crate) struct Program {
+    pub(crate) code: String,
+    pub(crate) python: bool,
+    /// Whether the interpreter gets the text as written: no shell expands a
+    /// part of it first.
+    pub(crate) shown: bool,
+}
+
+/// The programs a command runs that the line spells: the text of an
+/// interpreter's inline flag, or the here-documents of a python that reads
+/// its program from stdin. `run` is `cmd` past its wrappers.
+pub(crate) fn inline_programs(run: &[String], cmd: &[String]) -> Vec<Program> {
+    if let Some(code) = inline_program(run) {
+        return vec![Program {
+            code: code.to_string(),
+            python: run.first().is_some_and(|w| is_python(base_of(w))),
+            shown: literal_text(code) || line_passes(code),
+        }];
+    }
+    python_heredocs(cmd)
+        .into_iter()
+        .map(|(code, shown)| Program {
+            code,
+            python: true,
+            shown,
+        })
+        .collect()
+}
+
 /// The program text an interpreter call runs inline (`python3 -c CODE`).
-pub(crate) fn inline_program(run: &[String]) -> Option<&str> {
+fn inline_program(run: &[String]) -> Option<&str> {
     run.get(inline_flag_at(run)? + 1).map(|w| opened_word(w))
 }
 
@@ -665,7 +697,7 @@ fn inline_flag_at(run: &[String]) -> Option<usize> {
 }
 
 /// `cwd='...'` or `cwd="..."` on a `subprocess.run` call.
-fn subprocess_cwd(code: &str, at: usize) -> Option<String> {
+pub(crate) fn subprocess_cwd(code: &str, at: usize) -> Option<String> {
     let end = (at + 800).min(code.len());
     let window = code.get(at..end)?;
     for key in ["cwd='", "cwd=\""] {
@@ -683,63 +715,70 @@ fn subprocess_cwd(code: &str, at: usize) -> Option<String> {
     None
 }
 
-fn git_with_cwd(words: &[String], cwd: Option<String>) -> String {
-    let Some(dir) = cwd.filter(|d| !d.contains([' ', '\n', '\''])) else {
-        return words.join(" ");
-    };
-    if words
-        .first()
-        .is_some_and(|w| w == "git" || w.ends_with("/git"))
-    {
-        let rest = words[1..].join(" ");
-        if rest.is_empty() {
-            format!("git -C {dir}")
-        } else {
-            format!("git -C {dir} {rest}")
+/// `words` as run in `cwd`: a `git` call gets the directory as its `-C`.
+pub(crate) fn with_cwd(mut words: Vec<String>, cwd: Option<String>) -> Vec<String> {
+    let git = |w: &String| w == "git" || w.ends_with("/git");
+    if let Some(dir) = cwd.filter(|d| !d.contains([' ', '\n', '\''])) {
+        if words.first().is_some_and(git) {
+            words.splice(1..1, ["-C".to_string(), dir]);
         }
-    } else {
-        words.join(" ")
     }
+    words
 }
 
-/// The quoted strings an inline program hands to a shell: the first string
-/// argument of `os.system(`, `subprocess.*(`, `os.popen(`, `system(`,
-/// `exec(`, `execSync(` or `spawnSync(`, and any backtick string in Perl or
-/// Ruby. A list argument (`["git", "push", "-f"]`) is joined with spaces.
-pub(crate) fn program_shell_strings(code: &str) -> Vec<String> {
+/// What an inline program hands to a shell or to the system: the first
+/// string or list argument of `os.system(`, `subprocess.*(`, `os.popen(`,
+/// `system(`, `exec(`, `execSync(` or `spawnSync(`. A Python list written
+/// out in the call is the words of a command. Any other list is joined with
+/// spaces and read as a line.
+pub(crate) fn program_commands(program: &Program) -> Vec<Handed> {
     const CALLS: &[&str] = &[
-        "system(",
-        "popen(",
-        "run(",
-        "call(",
-        "check_call(",
-        "check_output(",
-        "Popen(",
-        "getoutput(",
-        "getstatusoutput(",
-        "execSync(",
-        "exec(",
-        "spawnSync(",
-        "qx(",
+        "system",
+        "popen",
+        "run",
+        "call",
+        "check_call",
+        "check_output",
+        "Popen",
+        "getoutput",
+        "getstatusoutput",
+        "execSync",
+        "exec",
+        "spawnSync",
+        "qx",
     ];
+    let code = program.code.as_str();
+    if !CALLS.iter().any(|call| code.contains(call)) {
+        return Vec::new();
+    }
+    let text = call_text(program);
+    let shape = program.python.then(|| call_shape(code)).flatten();
     let mut out = Vec::new();
-    for call in CALLS {
-        let mut from = 0;
-        while let Some(at) = code[from..].find(call) {
-            let start = from + at + call.len();
-            from = start;
-            let rest = code[start..].trim_start();
-            if let Some(list) = rest.strip_prefix('[') {
-                let body = list.split(']').next().unwrap_or("");
-                let words: Vec<String> = quoted_strings(body);
-                if !words.is_empty() {
-                    out.push(git_with_cwd(&words, subprocess_cwd(code, start)));
-                }
-            } else if let Some(first) = quoted_strings(rest).into_iter().next() {
-                if rest.starts_with(['"', '\'', '`']) {
-                    out.push(first);
-                }
+    for start in CALLS.iter().flat_map(|call| call_args(&text, call)) {
+        if program.python {
+            if let Some(handed) = python_command(program, shape.as_deref(), start) {
+                out.extend(handed);
+                continue;
             }
+        }
+        let mut rest = code[start..].trim_start();
+        if program.python {
+            // An f-string with a field, which stays as it reads.
+            let text = rest.trim_start_matches(['f', 'F', 'r', 'R', 'b', 'B', 'u', 'U']);
+            rest = if text.starts_with(['"', '\'']) {
+                text
+            } else {
+                rest
+            };
+        }
+        if let Some(list) = rest.strip_prefix('[') {
+            let words = quoted_strings(list.split(']').next().unwrap_or(""));
+            if !words.is_empty() {
+                let words = with_cwd(words, subprocess_cwd(code, start));
+                out.push(Handed::Line(words.join(" ")));
+            }
+        } else if rest.starts_with(['"', '\'', '`']) {
+            out.extend(quoted_strings(rest).into_iter().next().map(Handed::Line));
         }
     }
     out

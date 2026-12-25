@@ -6,11 +6,11 @@ use std::borrow::Cow;
 use super::{
     any_heredoc_body, apply_patch_paths, assignment_of, awk_files, awk_inplace, base_of,
     chown_paths, copy_target, disk, ended_commands, fetched_paths, for_literal_list,
-    forget_loop_names, git_configs, git_subcommand, harm, heredoc_operator, inline_program,
+    forget_loop_names, git_configs, git_subcommand, harm, heredoc_operator, inline_programs,
     inline_written_paths_for, is_assignment, is_name, is_redirection, is_untracked, keyword_at,
-    loop_variants, operands, output_target, patch_paths, perl_files, perl_in_place,
-    python_heredoc_body, quoted_body, remember_declared, sed_files, sed_in_place, tar_paths,
-    tilde_home, unzip_paths, Checked, Decision, PolicyReason, KEYWORDS,
+    loop_variants, operands, output_target, patch_paths, perl_files, perl_in_place, quoted_body,
+    remember_declared, sed_files, sed_in_place, tar_paths, tilde_home, unzip_paths, Checked,
+    Decision, PolicyReason, KEYWORDS,
 };
 
 /// Words that can write a seat file. Anything else returns before the
@@ -925,13 +925,10 @@ fn command_guard_hit(
                 .chain(args.iter().copied())
                 .map(str::to_string)
                 .collect();
-            inline_program(&run)
-                .map(|code| inline_written_paths_for(head, unquote(code)))
-                .or_else(|| {
-                    python_heredoc_body(&owned_cmd)
-                        .map(|body| inline_written_paths_for(head, &body))
-                })
-                .unwrap_or_default()
+            inline_programs(&run, &owned_cmd)
+                .iter()
+                .flat_map(|program| inline_written_paths_for(head, unquote(&program.code)))
+                .collect()
         }
         "awk" if awk_inplace(&args) => awk_files(&args),
         "chown" => chown_paths(&args),

@@ -2,10 +2,10 @@
 //! delete.
 
 use super::{
-    base_of, command_parts, command_sets_ifs, commands, harm, inline_program, interpreter_flag,
-    is_assignment, is_name, is_redirection, lexical_norm, opaque_bound, path_in_work, phase,
-    python_heredoc_body, quoted_strings, shell_words, shown_temp_reads, temp_fed_marks,
-    text_operator, under_tmp, unquote,
+    base_of, call_args, call_text, command_parts, command_sets_ifs, commands, harm,
+    inline_programs, interpreter_flag, is_assignment, is_name, is_redirection, lexical_norm,
+    opaque_bound, path_in_work, phase, quoted_strings, shell_words, shown_temp_reads,
+    temp_fed_marks, text_operator, under_tmp, unquote, Program,
 };
 
 /// An inline program that deletes a tree recursively outside `/tmp`:
@@ -25,37 +25,26 @@ pub(crate) fn interpreter_rmtree(argv: &[String]) -> bool {
     }
     commands(argv).iter().any(|cmd| {
         let owned: Vec<String> = cmd.iter().map(|s| (*s).to_string()).collect();
-        let heredoc = python_heredoc_body(&owned);
-        let Some(code) = inline_program(&owned).or(heredoc.as_deref()) else {
-            return false;
-        };
-        let mut hit = false;
-        for call in [
-            "rmtree(",
-            "rm_rf(",
-            "rm_r(",
-            "remove_tree(",
-            "rmSync(",
-            "rimraf(",
-        ] {
-            let mut from = 0;
-            while let Some(at) = code[from..].find(call) {
-                let start = from + at + call.len();
-                from = start;
-                let rest = &code[start..];
-                if call == "rmSync(" && !rest.split(')').next().unwrap_or("").contains("recursive")
-                {
-                    continue;
-                }
-                let target = quoted_strings(rest.split(')').next().unwrap_or(""))
-                    .into_iter()
-                    .next();
-                if target.as_ref().is_some_and(|t| home_or_root_operand(t)) {
-                    hit = true;
-                }
-            }
-        }
-        hit
+        inline_programs(&owned, &owned).iter().any(deletes_a_tree)
+    })
+}
+
+/// Whether a call of the program deletes the home directory or a root that
+/// it spells.
+fn deletes_a_tree(program: &Program) -> bool {
+    const CALLS: &[&str] = &["rmtree", "rm_rf", "rm_r", "remove_tree", "rmSync", "rimraf"];
+    if !CALLS.iter().any(|call| program.code.contains(call)) {
+        return false;
+    }
+    let text = call_text(program);
+    CALLS.iter().any(|call| {
+        call_args(&text, call).into_iter().any(|start| {
+            let args = program.code[start..].split(')').next().unwrap_or("");
+            (*call != "rmSync" || args.contains("recursive"))
+                && quoted_strings(args)
+                    .first()
+                    .is_some_and(|target| home_or_root_operand(target))
+        })
     })
 }
 

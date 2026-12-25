@@ -2,9 +2,7 @@
 
 use std::borrow::Cow;
 
-use super::{
-    base_of, commands, inline_program, peeled, python_heredoc_body, Checked, Decision, PolicyReason,
-};
+use super::{base_of, commands, inline_programs, peeled, Checked, Decision, PolicyReason};
 
 /// An inline python, perl, ruby or node program whose text names a
 /// credential path. A mention asks. It does not deny and it does not allow.
@@ -22,11 +20,10 @@ pub(crate) fn credential_mention(argv: &[String]) -> Option<Checked> {
         if !inline {
             continue;
         }
-        let heredoc = python_heredoc_body(&owned);
-        let Some(code) = inline_program(run).or(heredoc.as_deref()) else {
-            continue;
-        };
-        if super::disk::mentions_credential(code) {
+        if inline_programs(run, &owned)
+            .iter()
+            .any(|program| super::disk::mentions_credential(&program.code))
+        {
             return Some(Checked {
                 decision: Decision::Prompt,
                 code: PolicyReason::HighRiskPrompt,

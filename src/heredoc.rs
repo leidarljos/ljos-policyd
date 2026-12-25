@@ -6,7 +6,8 @@ use super::{
     is_apply_patch, is_assignment, is_redirection, named_by_path, nested_end, operator_word,
     patch_header, program_word, quoted_operator, redirection_body, remember_text, shell_script,
     shell_words, spelled, starts_comment, stdin_interpreter, stdin_runner, unwrap_wrappers,
-    without_redirections, word_may_name_shell, HEREDOC_RAW, MAX_DEPTH, RUNNERS, SHELLS, WRAPPERS,
+    without_redirections, word_may_name_shell, HeredocRaw, HEREDOC_RAW, MAX_DEPTH, RUNNERS, SHELLS,
+    WRAPPERS,
 };
 
 /// Whether the commands on the line that opened a here-document only
@@ -504,87 +505,37 @@ pub(crate) fn take_heredoc_bodies(
             body.push_str(&line);
             body.push('\n');
         }
-        if !body.is_empty() {
-            // An unquoted body expands for every reader. Quotes and `#`
-            // in it are literal. A reader that runs the body (a shell,
-            // python3 -, ssh, docker exec, source, at, batch, crontab)
-            // is also scanned as a script, quoted delimiter or not.
-            if !quoted {
-                for script in heredoc_substitutions(&body) {
-                    let words = shell_words(&script);
-                    if words.is_empty() {
-                        continue;
-                    }
-                    let open = words
-                        .last()
-                        .is_none_or(|w| !matches!(w.as_str(), ";" | "&&" | "||" | "|" | "&"));
-                    out.extend(words);
-                    if open {
-                        out.push(";".to_string());
-                    }
+        // A quoted delimiter expands nothing, and neither does a body with no
+        // `$`, backtick or backslash.
+        let literal = quoted || !body.contains(['$', '`', '\\']);
+        HEREDOC_RAW.with(|s| {
+            s.borrow_mut().push(HeredocRaw {
+                delim: delim.clone(),
+                data,
+                literal,
+                body: body.clone(),
+            });
+        });
+        // An unquoted body expands for every reader. Quotes and `#` in it
+        // are literal. A reader that runs the body (a shell, python3 -, ssh,
+        // docker exec, source, at, batch, crontab) is also scanned as a
+        // script, quoted delimiter or not.
+        if !quoted {
+            for script in heredoc_substitutions(&body) {
+                let words = shell_words(&script);
+                if !words.is_empty() {
+                    push_commands(out, words);
                 }
             }
-            if data || py_stdin {
-                HEREDOC_RAW.with(|s| {
-                    s.borrow_mut()
-                        .push((delim.clone(), Vec::new(), quoted || data, body.clone()));
-                });
-                out.push(delim);
-                out.push(";".to_string());
-                continue;
-            }
-            // An sftp batch line that starts with `!` is a local shell
-            // command. The mark comes off before the script scan.
-            if heredoc_fed_to_sftp(out) {
-                let words = shell_words(&sftp_batch_lines(&body));
-                HEREDOC_RAW.with(|s| {
-                    let plain = words
-                        .iter()
-                        .filter(|w| !matches!(w.as_str(), ";" | "&&" | "||" | "|" | "&"))
-                        .cloned()
-                        .collect();
-                    s.borrow_mut()
-                        .push((delim.clone(), plain, quoted, body.clone()));
-                });
-                let open = words
-                    .last()
-                    .is_none_or(|w| !matches!(w.as_str(), ";" | "&&" | "||" | "|" | "&"));
-                out.extend(words);
-                if open {
-                    out.push(";".to_string());
-                }
-                out.push(delim);
-                out.push(";".to_string());
-                continue;
-            }
-            if runs_script {
-                let words = shell_words(&body);
-                HEREDOC_RAW.with(|s| {
-                    let plain = words
-                        .iter()
-                        .filter(|w| !matches!(w.as_str(), ";" | "&&" | "||" | "|" | "&"))
-                        .cloned()
-                        .collect();
-                    s.borrow_mut()
-                        .push((delim.clone(), plain, quoted, body.clone()));
-                });
-                let open = words
-                    .last()
-                    .is_none_or(|w| !matches!(w.as_str(), ";" | "&&" | "||" | "|" | "&"));
-                out.extend(words);
-                if open {
-                    out.push(";".to_string());
-                }
-                out.push(delim);
-                out.push(";".to_string());
-                continue;
-            }
-            // A quoted delimiter expands nothing, and neither does a body
-            // with no `$`, backtick or backslash. Such a body only text
-            // reads is data: each line is one word, as if quoted, and no
-            // command of the line.
-            let literal = quoted || !body.contains(['$', '`', '\\']);
-            let words = if literal && text {
+        }
+        if !(body.is_empty() || data || py_stdin) {
+            let words = if heredoc_fed_to_sftp(out) {
+                // An sftp batch line that starts with `!` is a local shell
+                // command. The mark comes off before the script scan.
+                shell_words(&sftp_batch_lines(&body))
+            } else if literal && text && !runs_script {
+                // Such a body only text reads is data: each line is one word,
+                // as if quoted, and no command of the line.
                 let mut words = Vec::new();
                 for line in body.lines().map(str::trim).filter(|l| !l.is_empty()) {
                     spelled(line, true);
@@ -598,39 +549,25 @@ pub(crate) fn take_heredoc_bodies(
             } else {
                 shell_words(&body)
             };
-            HEREDOC_RAW.with(|s| {
-                let plain = words
-                    .iter()
-                    .filter(|w| !matches!(w.as_str(), ";" | "&&" | "||" | "|" | "&"))
-                    .cloned()
-                    .collect();
-                s.borrow_mut()
-                    .push((delim.clone(), plain, literal, body.clone()));
-            });
-            let open = words
-                .last()
-                .is_none_or(|w| !matches!(w.as_str(), ";" | "&&" | "||" | "|" | "&"));
-            out.extend(words);
-            if open {
-                out.push(";".to_string());
-            }
-        } else {
-            HEREDOC_RAW.with(|s| {
-                s.borrow_mut()
-                    .push((delim.clone(), Vec::new(), true, String::new()));
-            });
+            push_commands(out, words);
         }
         out.push(delim);
         out.push(";".to_string());
     }
 }
 
-/// Where the body of a here-document closed by `delim` starts among
-/// `after`, the commands from the one that opens it to its delimiter.
-/// A command on the opening line, past `&&` or `;`, is no line of the
-/// body. The body is the commands whose words [`HEREDOC_RAW`] kept for
-/// it, with whether it is written as it reads, and that text. With no
-/// such record, the body is all of `after`.
+/// Put the commands of a script on the line, and a separator after them.
+fn push_commands(out: &mut Vec<String>, words: Vec<String>) {
+    let open = words
+        .last()
+        .is_none_or(|w| !matches!(w.as_str(), ";" | "&&" | "||" | "|" | "&"));
+    out.extend(words);
+    if open {
+        out.push(";".to_string());
+    }
+}
+
+/// Whether `cmd` is a python that names no program, so it runs its stdin.
 fn python_reads_stdin(cmd: &[String]) -> bool {
     let plain = without_redirections(cmd);
     let run = unwrap_wrappers(&plain).0;
@@ -641,12 +578,15 @@ fn python_reads_stdin(cmd: &[String]) -> bool {
         && program_word(&run[1..], "cm", "WX").is_none()
 }
 
-/// The body of a here-document fed to a `python` reading stdin, pulled from
-/// [`HEREDOC_RAW`] so Python syntax (`>`, `->`, quotes) is checked as Python
-/// rather than split as shell words.
-pub(crate) fn python_heredoc_body(cmd: &[String]) -> Option<String> {
+/// The bodies of the here-documents a `python` reading stdin may run,
+/// pulled from [`HEREDOC_RAW`] so Python syntax (`>`, `->`, quotes) is
+/// checked as Python rather than split as shell words, each with whether
+/// the shell leaves it as written. A line can close several bodies with one
+/// delimiter, and the command does not say which is its own, so it gets
+/// all but those a file writer reads.
+pub(crate) fn python_heredocs(cmd: &[String]) -> Vec<(String, bool)> {
     if !python_reads_stdin(cmd) {
-        return None;
+        return Vec::new();
     }
     let mut delims = Vec::new();
     let mut i = 0;
@@ -661,31 +601,24 @@ pub(crate) fn python_heredoc_body(cmd: &[String]) -> Option<String> {
         }
         i += 1;
     }
-    if delims.is_empty() {
-        return None;
-    }
+    let mut out: Vec<(String, bool)> = Vec::new();
     HEREDOC_RAW.with(|s| {
-        let rows = s.borrow();
-        let mut out = String::new();
-        for delim in &delims {
-            if let Some((_, _, _, body)) = rows
-                .iter()
-                .rev()
-                .find(|(d, _, _, body)| d == delim && !body.is_empty())
-            {
-                if !out.is_empty() {
-                    out.push('\n');
-                }
-                out.push_str(body);
+        for doc in s.borrow().iter() {
+            if doc.data || doc.body.is_empty() || !delims.contains(&doc.delim) {
+                continue;
+            }
+            match out.iter_mut().find(|(body, _)| *body == doc.body) {
+                Some((_, shown)) => *shown &= doc.literal,
+                None => out.push((doc.body.clone(), doc.literal)),
             }
         }
-        (!out.is_empty()).then_some(out)
-    })
+    });
+    out
 }
 
 /// Whether any stored here-document body matches `pred`.
 pub(crate) fn any_heredoc_body(mut pred: impl FnMut(&str) -> bool) -> bool {
-    HEREDOC_RAW.with(|s| s.borrow().iter().any(|(_, _, _, body)| pred(body)))
+    HEREDOC_RAW.with(|s| s.borrow().iter().any(|doc| pred(&doc.body)))
 }
 
 /// `w`, in quotes when it is or ends in a separator that stood in quotes

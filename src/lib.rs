@@ -35,6 +35,7 @@ mod names;
 mod open;
 pub mod person;
 mod pipeline;
+mod python;
 mod read;
 mod rewrite;
 mod seat;
@@ -82,6 +83,7 @@ use heredoc::*;
 use inner::*;
 use names::*;
 use pipeline::*;
+use python::*;
 use read::*;
 #[cfg(any(test, has_phronesis))]
 use seat::*;
@@ -318,10 +320,7 @@ thread_local! {
     /// The program gets them as they are. No shell expands them.
     static ARGV_WORDS: std::cell::RefCell<std::collections::HashSet<String>> =
         std::cell::RefCell::default();
-    /// Each here-document body [`shell_words`] read during a check: its
-    /// delimiter, the words it split into, whether the body is its text
-    /// as written (a quoted delimiter, or nothing to expand), and that
-    /// body.
+    /// Each here-document [`shell_words`] read during a check.
     static HEREDOC_RAW: std::cell::RefCell<Vec<HeredocRaw>> = std::cell::RefCell::default();
     /// Each word of the argv, or that [`shell_words`] made during a
     /// check, that holds a `{`, and whether one of those stood outside
@@ -345,8 +344,16 @@ thread_local! {
     static BRACE_OVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// A here-document body as [`HEREDOC_RAW`] keeps it.
-type HeredocRaw = (String, Vec<String>, bool, String);
+/// A here-document as [`HEREDOC_RAW`] keeps it.
+struct HeredocRaw {
+    delim: String,
+    /// Whether only a file writer reads the body.
+    data: bool,
+    /// Whether the body is its text as written: a quoted delimiter, or
+    /// nothing to expand.
+    literal: bool,
+    body: String,
+}
 
 /// Forget the here-documents, braces and operators of the last check on
 /// this thread, and take each word of `argv` as passed.
