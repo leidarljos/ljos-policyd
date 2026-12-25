@@ -117,6 +117,8 @@ $ ljos-policyd check -- find . -name '*.pyc' -delete
 allow
 $ ljos-policyd check -- find /srv/data -exec rm '{}' ';'
 allow	warn	find-exec-rm	find runs rm outside /tmp and /var/tmp
+$ ljos-policyd check -- find /srv/data -exec shred '{}' ';'
+allow	warn	find-exec-rm	find runs rm outside /tmp and /var/tmp
 $ ljos-policyd check -- find . -exec '$TOOL' '{}' ';'
 allow	warn	exec-unresolved	find -exec names a command the line does not show
 $ ljos-policyd check -- 'ls *.log | xargs rm'
@@ -191,6 +193,10 @@ $ ljos-policyd check -- git worktree remove --force ../old
 allow	warn	git-worktree-force-remove	git worktree remove --force deletes a work tree
 $ ljos-policyd check -- git -c 'core.pager=cat ~/.netrc' log
 allow	warn	reads-credential: cat with ~/.netrc	a command reads a credential file: cat with ~/.netrc
+$ ljos-policyd check -- git config --global core.pager 'sudo less'
+allow	warn	sudo	a privilege runner is on the command
+$ ljos-policyd check -- git config --global core.pager less
+allow
 #+end_src
 # [[[end]]]
 

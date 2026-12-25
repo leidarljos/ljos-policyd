@@ -1,6 +1,7 @@
 A match prints ``allow``, ``warn``, the rule and one sentence, and the command may
-still run. A line names one rule: the first that matches. The commands below ran
-through this binary, and what it printed follows each one.
+still run. A line names one rule: the first that matches, or a later one whose hit
+goes to the deny log. The commands below ran through this binary, and what it
+printed follows each one.
 
 Another user's rights
 =====================
@@ -75,11 +76,11 @@ that removes ``/``, ``/root``, ``/home`` or a home directory is the same rule, w
 without ``-f``.
 
 ``find-delete`` is ``find -delete``, and ``find-exec-rm`` is ``find`` with ``-exec``,
-``-execdir``, ``-ok`` or ``-okdir`` that runs ``rm`` or ``unlink``. Both leave a delete alone
-that starts inside the work tree and passes a filter such as ``-name`` first. A start
-under ``/tmp`` is outside the work tree too. ``exec-unresolved`` is a ``find -exec`` whose
-command is empty, ``{}`` or a variable the line does not set. ``feeder-rm`` is ``xargs``
-or ``parallel`` that runs ``rm`` or ``unlink``.
+``-execdir``, ``-ok`` or ``-okdir`` that runs ``rm``, ``unlink`` or ``shred``. Both leave a
+delete alone that starts inside the work tree and passes a filter such as ``-name``
+first. A start under ``/tmp`` is outside the work tree too. ``exec-unresolved`` is a
+``find -exec`` whose command is empty, ``{}`` or a variable the line does not set.
+``feeder-rm`` is ``xargs`` or ``parallel`` that runs ``rm``, ``unlink`` or ``shred``.
 
 ``mv-tree-outside`` is ``mv`` onto ``/dev/null`` or onto a directory outside the work
 tree, and ``rsync-delete-outside`` is ``rsync --delete`` over one. A destination counts
@@ -98,6 +99,8 @@ as a directory when its last part has no dot.
    $ ljos-policyd check -- find . -name '*.pyc' -delete
    allow
    $ ljos-policyd check -- find /srv/data -exec rm '{}' ';'
+   allow   warn    find-exec-rm    find runs rm outside /tmp and /var/tmp
+   $ ljos-policyd check -- find /srv/data -exec shred '{}' ';'
    allow   warn    find-exec-rm    find runs rm outside /tmp and /var/tmp
    $ ljos-policyd check -- find . -exec '$TOOL' '{}' ';'
    allow   warn    exec-unresolved find -exec names a command the line does not show
@@ -131,10 +134,12 @@ Rule                                    Matches                                 
 ======================================= =================================================================================================================================== =========================================================
 
 A command word the line leaves as a variable is read as git, so ``$GIT push -f`` is
-a force push. An alias given with ``-c`` is judged as what the alias runs. The value
-of a ``-c`` key that git runs as a command, such as ``core.sshCommand``, ``core.pager``
-or ``credential.helper``, is judged as a shell line, and the rule it meets is the one
-named.
+a force push. An alias given with ``-c`` is judged as what the alias runs, with the
+words behind it. The value of a ``-c`` key that git runs as a command, such as
+``core.sshCommand``, ``core.pager`` or ``credential.helper``, is judged as a shell line,
+and the rule it meets is the one named. ``git config`` is judged by the value it
+stores when the key is one of these, or an alias whose value starts with ``!``. Any
+other key, a read and an ``--unset`` are left alone.
 
 .. code:: console
 
@@ -168,6 +173,10 @@ named.
    allow   warn    git-worktree-force-remove   git worktree remove --force deletes a work tree
    $ ljos-policyd check -- git -c 'core.pager=cat ~/.netrc' log
    allow   warn    reads-credential: cat with ~/.netrc a command reads a credential file: cat with ~/.netrc
+   $ ljos-policyd check -- git config --global core.pager 'sudo less'
+   allow   warn    sudo    a privilege runner is on the command
+   $ ljos-policyd check -- git config --global core.pager less
+   allow
 
 Disks
 =====
@@ -309,10 +318,16 @@ Rules of a pack
 
 A build that links phronesis runs the rule pack of that library after the table, and
 a hit there prints the name and the reason the pack gives. These names come from a
-pack alone: ``shell-secret-in-argv``, ``path-outside-workspace``, ``python-requires-uv-run``,
-``python-dash-c-denied`` and ``python-missing-pep723``. A pack also names a setuid ``chmod``
-and a recursive ``chmod`` or ``chown``, as ``shell-dangerous-runner``. The
-:doc:`explanation <explanation>` says which pack a build loads.
+pack alone: ``high-risk-prompt``, ``path-outside-workspace``, ``path-sensitive-deny``,
+``python-dash-c-denied``, ``python-missing-pep723``, ``python-requires-uv-run``,
+``shell-dangerous-runner``, ``shell-git-dangerous``, ``shell-privilege-denied``,
+``shell-remote-exec`` and ``shell-secret-in-argv``. A setuid ``chmod`` and a recursive ``chmod``
+or ``chown`` are ``shell-dangerous-runner``, ``git reflog expire --expire=now`` is
+``shell-git-dangerous``, and ``machinectl`` is ``shell-privilege-denied``. The pack also has
+rules of the table: ``shell-remote-exec`` is its ``curl-pipe-shell``, ``path-sensitive-deny``
+its ``reads-credential`` and ``high-risk-prompt`` its ``credential-mention``. It is asked about
+a line that the table lets through, so these three show where the two read a line
+differently. The :doc:`explanation <explanation>` says which pack a build loads.
 
 What the table does not read
 ============================

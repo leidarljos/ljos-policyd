@@ -11,7 +11,7 @@ Verb                                                              Does          
 ``replay [DENY_LOG]``                                             judges the commands of a deny log with this build                              0, or 2 when the log cannot be read
 ``check-mail --config PATH [--argv [--] RECIPIENT...]``           judges one message on standard input: :doc:`Judge an outgoing message <mail>` 0
 ``check-text [--config PATH] [--path TARGET_PATH] [--file FILE]`` looks for terms of two contexts in one text                                    0, or 2 when it prints ``deny`` or cannot read its config
-``capnp -- ARGV``                                                 writes the verdict as a packed Cap'n Proto ``PolicyDecision``, decision allow  0
+``capnp -- ARGV``                                                 writes the verdict as a packed Cap'n Proto ``PolicyDecision``                  0, or 2 when a warning blocks
 ``version``, ``--version``                                        prints the version and the backend                                             0
 ``help``, ``--help``, ``-h``                                      prints the usage lines                                                         0
 ================================================================= ============================================================================== ==================================================================
@@ -76,7 +76,8 @@ or an unknown verb prints ``fail-open``. That does not stop a command, with or w
 What explain prints
 ===================
 
-``explain`` gives the same verdict with what stands behind it.
+``explain`` gives the same verdict with what stands behind it. It runs nothing and leaves
+no row in the deny log.
 
 .. code:: console
 
@@ -96,7 +97,12 @@ What explain prints
 ``--json`` prints one object with the keys ``argv``, ``backend``, ``decision``, ``verdict_line``,
 ``rule_id``, ``ancestry`` (``person`` or null), ``category``, ``reference``, ``rationale``,
 ``remediation`` and ``stages``. ``reference`` names a public catalogue entry when the rule has
-one. ``--sarif`` prints a SARIF 2.1.0 report for a code-scanning service.
+one. The first two stages are a ``hit`` when the line, or a command inside it, meets one of
+their rules. ``--sarif`` prints a SARIF 2.1.0 report for a code-scanning service.
+
+When your own word let the command through, ``decision`` and ``rule_id`` say which one it was:
+``user-rule`` for a pattern, ``consent`` for a consent record and ``person-allow`` for a rule in
+your file. ``rationale`` then names the pattern, the hit that was lifted, or your rule.
 
 Rules
 =====
@@ -128,9 +134,11 @@ every rule, with examples.
    git-stash-drop  warn    git stash drop deletes a stash entry
    git-update-ref-delete   warn    git update-ref -d deletes a ref
    git-worktree-force-remove   warn    git worktree remove --force deletes a work tree
+   high-risk-prompt    warn    the rule pack asks about a command
    mv-tree-outside warn    mv replaces a tree outside the work tree
    nesting-unread  warn    a nested command past the depth cap was not read
    path-outside-workspace  irreversible    a path is outside the workspace
+   path-sensitive-deny warn    the rule pack names a sensitive path
    persistence-tamper  warn    mutates host/repo persistence target (SSH keys, cron, systemd, hooks)
    python-dash-c-denied    warn    Python -c is not run through uv
    python-missing-pep723   irreversible    a Python file has no PEP 723 script block
@@ -142,6 +150,10 @@ every rule, with examples.
    rsync-delete-outside    irreversible    rsync --delete reaches outside the work tree
    seat-guard-path warn    a command writes a seat or policy file
    session-kill    warn    a broadcast or session-terminating signal kills the login session
+   shell-dangerous-runner  warn    the rule pack names a dangerous command
+   shell-git-dangerous warn    the rule pack names a dangerous git command
+   shell-privilege-denied  warn    the rule pack names a privilege runner
+   shell-remote-exec   warn    the rule pack names a remote or decoded script
    shell-secret-in-argv    irreversible    a secret is on the command line
    sudo    warn    a privilege runner is on the command
    terminal-escape-injection   warn    raw ANSI/OSC terminal escape injection in argv
@@ -155,9 +167,10 @@ The config file
 
 ``--config PATH`` names a file whose one setting here is ``block-on-warning true``. It is off
 without that line, and the last such line wins. With it, ``check`` prints ``deny`` and exits 2
-where it would warn, and ``exec`` prints the warning and does not run the command.
-``capnp``, ``check-mail`` and ``check-text`` do not read it. A path that does not exist prints
-``allow``, ``fail-open``, ``missing config``, and the command is not judged.
+where it would warn, ``capnp`` writes the decision deny and exits 2, and ``exec`` prints the
+warning and does not run the command. ``explain``, ``check-mail`` and ``check-text`` do not read
+it. A path that does not exist prints ``allow``, ``fail-open``, ``missing config``, and the
+command is not judged.
 
 Your own word comes first
 =========================
