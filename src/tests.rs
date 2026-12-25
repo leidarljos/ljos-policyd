@@ -3431,6 +3431,8 @@ fn a_python_here_document_that_writes_a_persistence_target_warns() {
         "import os\nos.write(os.open('/etc/cron.d/x', 577), b'x')",
         "import os\nos.symlink('x', '/srv/r/.git/hooks/pre-commit')",
         "import shutil\nshutil.copy('x', '/etc/cron.d/x')",
+        "import shutil\nshutil.move('/etc/cron.d/x', 'x')",
+        "import os\nos.replace('x', '/etc/cron.d/x')",
         "from pathlib import Path\nPath('.git/hooks/pre-commit').write_text('x')",
         "from pathlib import Path\n(Path.home() / 'r/.git/hooks/pre-commit').open('w')",
     ] {
@@ -3444,6 +3446,8 @@ fn a_python_here_document_that_writes_a_persistence_target_warns() {
     for ok in [
         "print(open('/etc/cron.d/x').read())",
         "from pathlib import Path\nprint(Path('/etc/cron.d/x').read_text())",
+        "import shutil\nshutil.copy('/etc/cron.d/x', 'backup/x')",
+        "s = open('docs/x.md').read().replace('x', '/etc/cron.d/x')\nopen('docs/x.md', 'w').write(s)",
         "open('docs/x.md', 'w').write('see /etc/cron.d/x')",
         "from pathlib import Path\np = Path('docs/x.md')\n\
          p.write_text(p.read_text() + 'echo x > /etc/cron.d/x')",

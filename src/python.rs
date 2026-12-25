@@ -576,8 +576,12 @@ pub(crate) fn changes_no_file(code: &str) -> bool {
 
 /// The strings a program names a file with that it writes or changes: in
 /// `open(PATH, "w")`, in the call of another function that changes files, and
-/// in what a method such as `.write_text(...)` is called on.
+/// in what a method such as `.write_text(...)` is called on. A copy or a link
+/// only reads its first file.
 pub(crate) fn spelled_writes(code: &str) -> Vec<String> {
+    const FROM_FIRST: &[&str] = &[
+        "copy", "copy2", "copyfile", "copymode", "copystat", "copytree", "link", "symlink",
+    ];
     let Some(shape) = call_shape(code) else {
         return Vec::new();
     };
@@ -590,6 +594,7 @@ pub(crate) fn spelled_writes(code: &str) -> Vec<String> {
         let method = opens_a_path(&shape, at);
         let writes = match name {
             "open" => !opens_to_read(code, &shape, end, method),
+            "replace" => receiver(&shape, at) == Some("os"),
             _ => WRITING_NAMES.contains(&name),
         };
         if !writes {
@@ -600,8 +605,13 @@ pub(crate) fn spelled_writes(code: &str) -> Vec<String> {
         }
         // What these are given is the text of the file.
         if !matches!(name, "write_bytes" | "write_text" | "writelines") {
-            for (from, to) in call_parts(&shape, start).unwrap_or_default() {
-                out.extend(quoted_strings(&code[from..to]));
+            let parts = call_parts(&shape, start).unwrap_or_default();
+            for (i, (from, to)) in parts.into_iter().enumerate() {
+                let key = shape[from..to].split_once('=').map(|(key, _)| key.trim());
+                let read = key == Some("src") || (i == 0 && key.is_none());
+                if !(read && FROM_FIRST.contains(&name)) {
+                    out.extend(quoted_strings(&code[from..to]));
+                }
             }
         }
     }
