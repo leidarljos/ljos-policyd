@@ -705,7 +705,7 @@ fn config_file_arg(rest: &[String]) -> Option<&str> {
 }
 
 /// A `git config` that writes a value. `--get` and a bare key read it.
-fn config_writes(rest: &[String]) -> bool {
+pub(crate) fn config_writes(rest: &[String]) -> bool {
     let unset = rest.iter().any(|a| {
         matches!(
             a.as_str(),

@@ -440,7 +440,7 @@ fn host_argv_rules(argv: &[String], bound: &Scratch) -> Checked {
 }
 
 /// What one git command meets: its own words, each alias they expand to,
-/// and every shell line git starts for it.
+/// and every shell line git starts for it or stores for later.
 fn git_rules(argv: &[String]) -> Checked {
     let runs = git_runs(argv);
     let mut hit = allowed();

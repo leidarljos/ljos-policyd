@@ -1,0 +1,1 @@
+`git config` with a key that git runs as a command is judged by the value it stores, as `git -c` is. `git config --global core.sshCommand 'rm -rf ~'` printed a plain `allow` and is `rm-rf-outside-tmp`. An alias that starts with `!` is judged in the same way. Any other key, a read and an `--unset` stay a plain `allow`.

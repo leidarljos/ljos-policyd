@@ -1,7 +1,9 @@
 //! Git calls that throw away work: force pushes, lease pushes, remote
 //! deletes, and config that runs a command.
 
-use super::{climbs, disk, first_command, harm, open, quoted_body, shell_words, unquote};
+use super::{
+    climbs, config_writes, disk, first_command, harm, open, quoted_body, shell_words, unquote,
+};
 
 /// `git push` options that take the next word as their value.
 const PUSH_VALUED: &[&str] = &["-o", "--push-option", "--receive-pack", "--exec", "--repo"];
@@ -347,12 +349,30 @@ fn alias_line(script: &str, rest: &[String]) -> Vec<String> {
     argv
 }
 
+/// The command a `git config` call stores for a later git to run: the
+/// value of one of [`GIT_COMMAND_KEYS`], or an alias that starts with `!`.
+/// The word behind the key of an `--unset` is a pattern and not a value.
+fn stored_command(call: &[String]) -> Option<String> {
+    let (sub, rest) = git_subcommand(call)?;
+    let unset = rest.iter().any(|w| w.starts_with("--unset"));
+    if sub != "config" || unset || !config_writes(rest) {
+        return None;
+    }
+    rest.windows(2).find_map(|pair| {
+        let key = unquote(&pair[0]).to_ascii_lowercase();
+        let value = unquote(&pair[1]);
+        let script = alias_name(&key).is_some() && value.starts_with('!');
+        (script || GIT_COMMAND_KEYS.contains(&key.as_str())).then(|| value.to_string())
+    })
+}
+
 /// What one git command runs.
 pub(crate) struct GitRuns {
     /// The calls of git: the words as written, then each alias expansion.
     pub(crate) calls: Vec<Vec<String>>,
     /// The argv of each shell line git starts: an alias with a leading
-    /// `!`, then every `-c` value git runs as a command.
+    /// `!`, every `-c` value git runs as a command, and one that `git
+    /// config` stores.
     pub(crate) shells: Vec<Vec<String>>,
 }
 
@@ -390,12 +410,17 @@ pub(crate) fn git_runs(argv: &[String]) -> GitRuns {
         }
         calls.push(std::mem::replace(&mut call, next));
     }
-    for (key, value) in git_configs(&call) {
-        if GIT_COMMAND_KEYS.contains(&key.as_str()) && !value.is_empty() {
-            shells.push(shell_line(value.trim_start_matches('!')));
-        }
-    }
+    let mut values = git_configs(&call);
+    values.retain(|(key, _)| GIT_COMMAND_KEYS.contains(&key.as_str()));
+    let mut commands: Vec<String> = values.into_iter().map(|(_, value)| value).collect();
     calls.push(call);
+    commands.extend(calls.iter().filter_map(|call| stored_command(call)));
+    commands.retain(|command| !command.is_empty());
+    shells.extend(
+        commands
+            .iter()
+            .map(|command| shell_line(command.trim_start_matches('!'))),
+    );
     GitRuns { calls, shells }
 }
 

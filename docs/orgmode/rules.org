@@ -148,10 +148,12 @@ allow
 | =git-worktree-force-remove= | =git worktree remove --force= | the same without =--force=, which refuses a dirty tree |
 
 A command word the line leaves as a variable is read as git, so =$GIT push -f= is
-a force push. An alias given with =-c= is judged as what the alias runs. The value
-of a =-c= key that git runs as a command, such as =core.sshCommand=, =core.pager=
-or =credential.helper=, is judged as a shell line, and the rule it meets is the one
-named.
+a force push. An alias given with =-c= is judged as what the alias runs, with the
+words behind it. The value of a =-c= key that git runs as a command, such as
+=core.sshCommand=, =core.pager= or =credential.helper=, is judged as a shell line,
+and the rule it meets is the one named. =git config= is judged by the value it
+stores when the key is one of these, or an alias whose value starts with =!=. Any
+other key, a read and an =--unset= are left alone.
 
 # [[[cog
 # import cog

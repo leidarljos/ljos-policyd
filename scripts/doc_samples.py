@@ -263,6 +263,8 @@ RULES_PAGE = {
             "reads-credential",
             "cat with ~/.netrc",
         ),
+        (["git", "config", "--global", "core.pager", "sudo less"], "sudo"),
+        (["git", "config", "--global", "core.pager", "less"], None),
     ],
     "disk": [
         (["dd", "if=image.iso", "of=/dev/sda"], "raw-disk"),

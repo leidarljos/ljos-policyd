@@ -1050,6 +1050,50 @@ fn a_config_value_does_not_hide_the_rest_of_its_call() {
     }
 }
 
+/// `git config` stores a value that git runs as a command later. It is
+/// judged as it is behind `-c`.
+#[test]
+fn a_command_that_git_config_stores_is_judged() {
+    for (line, rule) in [
+        ("git config --global core.pager 'sudo less'", "sudo"),
+        ("git config --system core.editor 'sudo vi'", "sudo"),
+        ("git config core.pager 'sudo less'", "sudo"),
+        ("git config set --global core.pager 'sudo less'", "sudo"),
+        (
+            "git config --global core.sshCommand 'rm -rf ~'",
+            "rm-rf-outside-tmp",
+        ),
+        (
+            "git config --global credential.helper '!cat ~/.netrc'",
+            "reads-credential: cat with ~/.netrc",
+        ),
+        (
+            "git config --global alias.wipe '!rm -rf ~'",
+            "rm-rf-outside-tmp",
+        ),
+        (
+            "git config --global --replace-all alias.wipe '!rm -rf ~;'",
+            "rm-rf-outside-tmp",
+        ),
+        (
+            "git config --global core.hooksPath /srv/hooks",
+            "seat-guard-path: core.hooksPath",
+        ),
+    ] {
+        assert_named(line, rule);
+    }
+    for line in [
+        "git config --global user.name 'A B'",
+        "git config --global core.pager 'less -FRX'",
+        "git config --global alias.undo 'reset --hard'",
+        "git config --global --unset core.pager 'sudo less'",
+        "git config --get core.pager 'sudo less'",
+        "git config core.pager",
+    ] {
+        assert_eq!(v(&["sh", "-c", line]), "allow", "{line}");
+    }
+}
+
 /// A hit without a row in the deny log leaves the walk going. A later
 /// command with one names the line and gets its row.
 #[test]
