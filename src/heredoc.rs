@@ -2,11 +2,11 @@
 //! bodies.
 
 use super::{
-    base_of, braced, git_subcommand, heredoc_at, heredoc_substitutions, is_assignment,
-    is_redirection, operator_word, program_word, quote_aware_words, quoted_operator,
-    redirection_body, shell_script, shell_words, spelled, stdin_interpreter, stdin_runner,
-    unwrap_wrappers, without_redirections, word_may_name_shell, HEREDOC_RAW, RUNNERS, SHELLS,
-    WRAPPERS,
+    base_of, braced, git_subcommand, heredoc_at, heredoc_end, heredoc_substitutions, is_assignment,
+    is_redirection, nested_end, operator_word, program_word, quoted_operator, redirection_body,
+    shell_script, shell_words, spelled, starts_comment, stdin_interpreter, stdin_runner,
+    unwrap_wrappers, without_redirections, word_may_name_shell, HEREDOC_RAW, MAX_DEPTH, RUNNERS,
+    SHELLS, WRAPPERS,
 };
 
 /// Whether the commands on the line that opened a here-document only
@@ -17,7 +17,8 @@ use super::{
 /// container, so none of them reads it as text. Only a pipeline that
 /// has a `<<` takes a body: a command after `&&` or `;` on that line
 /// reads nothing from it. A python with no program that a `<<` feeds
-/// runs the body as python, which no shell splits.
+/// runs the body as python, which no shell splits. A line that ends in `|`
+/// does not show the command that reads the text next.
 pub(crate) fn heredoc_read_as_text(line: &[String]) -> bool {
     let list = |w: &String| matches!(w.as_str(), ";" | "&&" | "||" | "&");
     let opens = |w: &String| heredoc_operator(w).is_some();
@@ -32,6 +33,9 @@ pub(crate) fn heredoc_read_as_text(line: &[String]) -> bool {
     stages.all(|cmd| {
         if cmd.iter().any(opens) && python_reads_stdin(cmd) {
             return true;
+        }
+        if cmd.is_empty() || feeds_a_command(cmd) {
+            return false;
         }
         let head = cmd
             .iter()
@@ -132,6 +136,9 @@ fn heredoc_fed_to_writer(line: &[String]) -> bool {
 }
 
 fn stage_is_file_writer(cmd: &[String]) -> bool {
+    if feeds_a_command(cmd) {
+        return false;
+    }
     let head = cmd
         .iter()
         .find(|w| !is_assignment(w) && !is_redirection(w))
@@ -142,6 +149,12 @@ fn stage_is_file_writer(cmd: &[String]) -> bool {
         "git" => git_commit_message(cmd) || git_apply_stdin(cmd),
         _ => false,
     }
+}
+
+/// Whether a stage hands what it reads to a command: `tee >(sh)`, or
+/// `cat > >(sh)`.
+fn feeds_a_command(cmd: &[String]) -> bool {
+    cmd.iter().any(|w| redirection_body(w).starts_with(">("))
 }
 
 /// `git apply` reads diff data from stdin or a here-document, never shell.
@@ -220,104 +233,122 @@ pub(crate) fn elide_c_scripts(argv: &[String]) -> std::borrow::Cow<'_, [String]>
     std::borrow::Cow::Owned(out)
 }
 
+/// `script` without the here-document bodies only a file writer reads,
+/// when the delimiter is quoted (`<<'EOF'`, `<<"EOF"`, `<<\EOF`). An
+/// unquoted body stays, so `$(...)`, backticks and `<(...)` in it are still
+/// scanned. The opening and the closing line stay, so the command is still
+/// visible.
 pub(crate) fn elide_data_regions(script: &str) -> String {
-    if !script.contains("<<") {
+    elide_data_at(script, 0)
+}
+
+/// [`elide_data_regions`] of a script `depth` here-documents down. Past
+/// [`MAX_DEPTH`] the text is copied as written.
+fn elide_data_at(script: &str, depth: usize) -> String {
+    if !script.contains("<<") || depth > MAX_DEPTH {
         return script.to_string();
     }
     let chars: Vec<char> = script.chars().collect();
+    let n = chars.len();
     let mut out = String::new();
-    let mut i = 0;
-    let mut single = false;
     let mut double = false;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '\\' && !single {
-            out.push(c);
-            if let Some(next) = chars.get(i + 1) {
-                out.push(*next);
-                i += 2;
-                continue;
+    // Here-documents the current line opens, and where that line starts.
+    let mut pending: Vec<(String, bool, bool)> = Vec::new();
+    let mut line_at = 0;
+    let mut i = 0;
+    while i < n {
+        let from = i;
+        match chars[i] {
+            '\\' => i += 2,
+            '\'' if !double => {
+                i = (i + 1..n).find(|k| chars[*k] == '\'').map_or(n, |k| k + 1);
             }
+            '"' => {
+                double = !double;
+                i += 1;
+            }
+            // A substitution in quotes and arithmetic keep their text: a
+            // `<<` there belongs to them, not to this line.
+            '$' if chars.get(i + 1) == Some(&'(') && (double || chars.get(i + 2) == Some(&'(')) => {
+                i = nested_end(&chars, i);
+            }
+            _ if double => i += 1,
+            '#' if starts_comment(&chars, i) => {
+                i = (i..n).find(|k| chars[*k] == '\n').unwrap_or(n);
+            }
+            '<' if chars.get(i + 1) == Some(&'<') => {
+                if chars.get(i + 2) == Some(&'<') {
+                    // A here-string has no body.
+                    i += 3;
+                } else {
+                    let (doc, end) = heredoc_at(&chars, i + 2);
+                    pending.extend(doc);
+                    i = end;
+                }
+            }
+            '\n' => {
+                i += 1;
+                if !pending.is_empty() {
+                    let line: String = chars[line_at..from].iter().collect();
+                    let words = opener_words(&line);
+                    out.push('\n');
+                    for doc in std::mem::take(&mut pending) {
+                        i = copy_heredoc(&chars, i, &words, &doc, depth, &mut out);
+                    }
+                    line_at = i;
+                    continue;
+                }
+                line_at = i;
+            }
+            _ => i += 1,
         }
-        if c == '\'' && !double {
-            single = !single;
-            out.push(c);
-            i += 1;
-            continue;
-        }
-        if c == '"' && !single {
-            double = !double;
-            out.push(c);
-            i += 1;
-            continue;
-        }
-        if !single
-            && !double
-            && c == '<'
-            && chars.get(i + 1) == Some(&'<')
-            && chars.get(i + 2) != Some(&'<')
-            && elide_heredoc_body(&chars, &mut i, &mut out)
-        {
-            continue;
-        }
-        out.push(c);
-        i += 1;
+        i = i.min(n);
+        out.extend(&chars[from..i]);
     }
     out
 }
 
-/// Drop a here-document body when a file writer receives it and the
-/// delimiter is quoted (`<<'EOF'`, `<<"EOF"`, `<<\EOF`). An unquoted
-/// body stays, so `$(...)`, backticks and `<(...)` are still scanned.
-/// The opener line stays so the command is still visible.
-fn elide_heredoc_body(chars: &[char], i: &mut usize, out: &mut String) -> bool {
-    let start = (0..*i)
-        .rev()
-        .find(|k| chars[*k] == '\n')
-        .map_or(0, |k| k + 1);
-    let line_end = (*i..chars.len())
-        .find(|k| chars[*k] == '\n')
-        .unwrap_or(chars.len());
-    let line: String = chars[start..line_end].iter().collect();
-    let words = quote_aware_words(&line);
-    if !heredoc_fed_to_writer(&words) {
-        return false;
-    }
-    let Some((delim, tabs, quoted)) = heredoc_at(chars, *i + 2).0 else {
-        return false;
+/// Copy the here-document whose body starts at `at` and return where it
+/// ends. `words` are those of the line that opens it. A body only a file
+/// writer reads is left out, one a shell or an unknown runner reads is a
+/// script of its own, and any other is copied as written. A body the script
+/// does not close is copied too.
+fn copy_heredoc(
+    chars: &[char],
+    at: usize,
+    words: &[String],
+    (delim, tabs, quoted): &(String, bool, bool),
+    depth: usize,
+    out: &mut String,
+) -> usize {
+    let Some((body_end, end)) = heredoc_end(chars, at, delim, *tabs, false) else {
+        out.extend(&chars[at..]);
+        return chars.len();
     };
-    if delim.is_empty() || !quoted {
-        return false;
-    }
-    while *i < chars.len() && chars[*i] != '\n' {
-        out.push(chars[*i]);
-        *i += 1;
-    }
-    if *i < chars.len() {
-        out.push('\n');
-        *i += 1;
-    }
-    while *i < chars.len() {
-        let eol = (*i..chars.len())
-            .find(|k| chars[*k] == '\n')
-            .unwrap_or(chars.len());
-        let raw: String = chars[*i..eol].iter().collect();
-        let cmp = if tabs {
-            raw.trim_start_matches('\t')
+    let body: String = chars[at..body_end].iter().collect();
+    if !(*quoted && heredoc_fed_to_writer(words)) {
+        if heredoc_read_as_text(words) {
+            out.push_str(&body);
         } else {
-            raw.as_str()
-        };
-        let at_end = eol >= chars.len();
-        *i = if at_end { chars.len() } else { eol + 1 };
-        if cmp == delim {
-            out.push_str(&raw);
-            if !at_end {
-                out.push('\n');
-            }
-            break;
+            out.push_str(&elide_data_at(&body, depth + 1));
         }
     }
-    true
+    out.extend(&chars[body_end..end]);
+    end
+}
+
+/// The words of a line that opens here-documents. [`shell_words`] reads
+/// each one as empty when its body is not there, leaves a row in
+/// [`HEREDOC_RAW`] for it, and ends the words with its delimiter, which is
+/// no word of the line.
+pub(crate) fn opener_words(line: &str) -> Vec<String> {
+    let rows = || HEREDOC_RAW.with(|s| s.borrow().len());
+    let before = rows();
+    let mut words = shell_words(line);
+    let docs = rows() - before;
+    HEREDOC_RAW.with(|s| s.borrow_mut().truncate(before));
+    words.truncate(words.len().saturating_sub(2 * docs));
+    words
 }
 
 /// Whether a command on the line that opened a here-document is a

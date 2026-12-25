@@ -2,8 +2,8 @@
 //! constructs, and comments.
 
 use super::{
-    heredoc_fed_to_sftp, heredoc_read_as_text, heredoc_runs_script, note_cap_label, phase,
-    sftp_batch_lines, shell_words, MAX_DEPTH,
+    heredoc_fed_to_sftp, heredoc_read_as_text, heredoc_runs_script, note_cap_label, opener_words,
+    phase, sftp_batch_lines, MAX_DEPTH,
 };
 
 /// A script and every line it runs inside itself, outermost first: the
@@ -30,8 +30,20 @@ pub(crate) fn script_lines(script: &str, depth: usize) -> Vec<String> {
 /// scanned and a stack overflow cannot fail the process open.
 const NEST_CAP: u32 = 64;
 
+/// How many characters a check reads in search of delimiters that are not
+/// there. Each `$(cat <<EOF` with none reads to the end of the script, and
+/// a long line of them would never finish. Past the cap such a body is read
+/// as commands.
+const UNCLOSED_CAP: usize = 4 << 20;
+
 thread_local! {
     static NEST_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static UNCLOSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Start the count of [`UNCLOSED_CAP`] for a new line.
+pub(crate) fn forget_unclosed() {
+    UNCLOSED.with(|c| c.set(0));
 }
 
 struct NestGuard;
@@ -44,8 +56,10 @@ impl Drop for NestGuard {
 
 /// The end of the construct that opens at `chars[i]`: just past the
 /// backtick that closes one, or past the `)` that closes the first `(` at
-/// or after `i`. Quotes, escapes and constructs nested inside count; an
-/// unclosed one runs to the end.
+/// or after `i`. Quotes, escapes and constructs nested inside count, and
+/// the body of a here-document is text: `$(cat <<'EOF' ...)` closes past
+/// the delimiter whatever quote the body leaves open. An unclosed one runs
+/// to the end.
 pub(crate) fn nested_end(chars: &[char], i: usize) -> usize {
     let depth = NEST_DEPTH.with(|d| d.get());
     if depth >= NEST_CAP {
@@ -76,9 +90,25 @@ fn nested_end_walk(chars: &[char], i: usize) -> usize {
     };
     let mut depth = 0usize;
     let mut j = open;
+    // `((` counts, and a `<<` in it shifts. How deep the outer one stands.
+    let mut math: Option<usize> = None;
+    let mut docs: Vec<(String, bool, bool)> = Vec::new();
     while j < n {
         match chars[j] {
             '\\' => j += 2,
+            '<' if math.is_none() && chars.get(j + 1) == Some(&'<') => {
+                if chars.get(j + 2) == Some(&'<') {
+                    j += 3;
+                } else {
+                    let (doc, end) = heredoc_at(chars, j + 2);
+                    docs.extend(doc);
+                    j = end;
+                }
+            }
+            '\n' if !docs.is_empty() => {
+                j += 1;
+                j = past_nested_heredocs(chars, j, std::mem::take(&mut docs));
+            }
             '#' if starts_comment(chars, j) => {
                 while j < n && !matches!(chars[j], '\n' | '\r') {
                     j += 1;
@@ -88,6 +118,9 @@ fn nested_end_walk(chars: &[char], i: usize) -> usize {
             '"' => j = double_end(chars, j),
             '`' => j = nested_end(chars, j),
             '(' => {
+                if math.is_none() && chars.get(j + 1) == Some(&'(') {
+                    math = Some(depth);
+                }
                 depth += 1;
                 j += 1;
             }
@@ -96,6 +129,9 @@ fn nested_end_walk(chars: &[char], i: usize) -> usize {
                 j += 1;
                 if depth == 0 {
                     return j;
+                }
+                if math == Some(depth) {
+                    math = None;
                 }
             }
             _ => j += 1,
@@ -108,7 +144,7 @@ fn nested_end_walk(chars: &[char], i: usize) -> usize {
 /// apostrophe later on that line is text, not a quote. A `)` that closes
 /// `$(...)`, `<(...)` or `>(...)` does not end the word, so `#` after it
 /// is still that word.
-fn starts_comment(chars: &[char], i: usize) -> bool {
+pub(crate) fn starts_comment(chars: &[char], i: usize) -> bool {
     if chars.get(i) != Some(&'#') {
         return false;
     }
@@ -313,7 +349,7 @@ fn substitutions(script: &str) -> Vec<String> {
             }
             '\n' if !double && !pending.is_empty() => {
                 let line: String = chars[line_at..i].iter().collect();
-                let words = shell_words(&line);
+                let words = opener_words(&line);
                 // A shell, python3 -, ssh, docker exec, source, at, and
                 // any other reader that does not take the body as plain
                 // text runs it as a script, quoted delimiter or not.
@@ -490,6 +526,56 @@ pub(crate) fn heredoc_at(chars: &[char], mut i: usize) -> (Option<(String, bool,
     }
     let doc = (!name.is_empty()).then_some((name, tabs, quoted));
     (doc, i)
+}
+
+/// Where the line that closes a here-document starts, and where the script
+/// goes on, for a body that starts at `at`. In a `$(...)`, which `nested`
+/// says, bash also takes a delimiter the closing parenthesis follows
+/// (`EOF)`). `None` when no line closes it.
+pub(crate) fn heredoc_end(
+    chars: &[char],
+    at: usize,
+    delim: &str,
+    tabs: bool,
+    nested: bool,
+) -> Option<(usize, usize)> {
+    let n = chars.len();
+    let delim: Vec<char> = delim.chars().collect();
+    let mut start = at;
+    while start < n {
+        let eol = chars[start..]
+            .iter()
+            .position(|c| *c == '\n')
+            .map_or(n, |k| start + k);
+        let mut line = &chars[start..eol];
+        while let (true, ['\t', rest @ ..]) = (tabs, line) {
+            line = rest;
+        }
+        if let Some(rest) = line.strip_prefix(delim.as_slice()) {
+            match rest.first() {
+                None => return Some((start, (eol + 1).min(n))),
+                Some(')') if nested => return Some((start, eol - rest.len())),
+                Some(_) => {}
+            }
+        }
+        start = eol + 1;
+    }
+    None
+}
+
+/// Past the here-documents in `docs`, whose first body starts at `at`
+/// inside a `$(...)`. One that nothing closes is left as text.
+fn past_nested_heredocs(chars: &[char], mut at: usize, docs: Vec<(String, bool, bool)>) -> usize {
+    for (delim, tabs, _) in docs {
+        if UNCLOSED.with(std::cell::Cell::get) > UNCLOSED_CAP {
+            break;
+        }
+        match heredoc_end(chars, at, &delim, tabs, true) {
+            Some((_, end)) => at = end,
+            None => UNCLOSED.with(|c| c.set(c.get() + chars.len() - at)),
+        }
+    }
+    at
 }
 
 /// A `NAME=value` or `NAME+=value` word, where NAME may be an array

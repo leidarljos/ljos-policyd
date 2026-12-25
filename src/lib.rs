@@ -354,6 +354,7 @@ fn start_line(argv: &[String]) {
     HEREDOC_RAW.with(|s| s.borrow_mut().clear());
     BRACED.with(|s| s.borrow_mut().clear());
     forget_operators();
+    forget_unclosed();
     remember_line(argv);
     for w in argv {
         braced(w, false);

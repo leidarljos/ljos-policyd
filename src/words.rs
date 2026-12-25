@@ -361,7 +361,7 @@ impl Operators {
 /// backslash escapes the next character outside single quotes, a
 /// backslash and the newline after it drop out, a `#` that starts a word
 /// comments out the rest of its line, and `;`, `&&`, `||`, `|` and `&`
-/// stand as words of their own. The `&` of a redirection (`2>&1`, `<&3`,
+/// stand as words of their own, with `|&` as `|`. The `&` of a redirection (`2>&1`, `<&3`,
 /// `&>log`) stays in its word. A double-quoted `$name` or `${name}` keeps
 /// its quotes so a later split can tell `"$x"` from `$x`.
 pub(crate) fn shell_words(script: &str) -> Vec<String> {
@@ -532,6 +532,9 @@ pub(crate) fn shell_words(script: &str) -> Vec<String> {
                     let mut sep = c.to_string();
                     if chars.get(i) == Some(&c) && c != ';' {
                         sep.push(c);
+                        i += 1;
+                    } else if c == '|' && chars.get(i) == Some(&'&') {
+                        // `|&` is a pipe that takes stderr along.
                         i += 1;
                     }
                     out.push(sep);
