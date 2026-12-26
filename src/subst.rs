@@ -134,7 +134,7 @@ enum Paren {
 /// word. A substitution, array or function does. A subshell or a case
 /// pattern does not.
 fn hash_stays_in_word(chars: &[char], close: usize) -> bool {
-    // Each `)#` used to rescan from the start. A long line of them is
+    // Each `)#` rescans from the start, so a long line of them is
     // quadratic on every hook that reads the script. Past this, `#` stays
     // in the word, so the rest of the line is still judged.
     if close > 4_096 {

@@ -819,8 +819,8 @@ mod tests {
             matches!(git_dangerous(&argv), Some(GitHit::Deny("git-force-push"))),
             "{argv:?}"
         );
-        // The earlier word `push` is not the subcommand. `position` used to
-        // slice from it and treat `origin` as a branch, so this warned.
+        // The earlier word `push` is the value of `--namespace`, not the
+        // subcommand.
         let buried = args(&[
             "git",
             "-C",
