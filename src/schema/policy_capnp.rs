@@ -2,7 +2,7 @@
 // DO NOT EDIT.
 // source: policy.capnp
 // capnp binary version: 1.0.1
-// capnpc crate version: 0.27.0
+// capnpc crate version: 0.28.5
 
 #[repr(u16)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -961,10 +961,7 @@ pub mod policy_decision {
 
     impl<'a> ::capnp::traits::Imbue<'a> for Reader<'a> {
         fn imbue(&mut self, cap_table: &'a ::capnp::private::layout::CapTable) {
-            self.reader
-                .imbue(::capnp::private::layout::CapTableReader::from_ref(
-                    cap_table,
-                ))
+            self.reader.imbue(cap_table)
         }
     }
 
@@ -1048,10 +1045,7 @@ pub mod policy_decision {
 
     impl<'a> ::capnp::traits::ImbueMut<'a> for Builder<'a> {
         fn imbue_mut(&mut self, cap_table: &'a mut ::capnp::private::layout::CapTable) {
-            self.builder
-                .imbue(::capnp::private::layout::CapTableBuilder::from_ref(
-                    cap_table,
-                ))
+            self.builder.imbue(cap_table)
         }
     }
 
@@ -1394,10 +1388,7 @@ pub mod policyd_status {
 
     impl<'a> ::capnp::traits::Imbue<'a> for Reader<'a> {
         fn imbue(&mut self, cap_table: &'a ::capnp::private::layout::CapTable) {
-            self.reader
-                .imbue(::capnp::private::layout::CapTableReader::from_ref(
-                    cap_table,
-                ))
+            self.reader.imbue(cap_table)
         }
     }
 
@@ -1487,10 +1478,7 @@ pub mod policyd_status {
 
     impl<'a> ::capnp::traits::ImbueMut<'a> for Builder<'a> {
         fn imbue_mut(&mut self, cap_table: &'a mut ::capnp::private::layout::CapTable) {
-            self.builder
-                .imbue(::capnp::private::layout::CapTableBuilder::from_ref(
-                    cap_table,
-                ))
+            self.builder.imbue(cap_table)
         }
     }
 
@@ -1870,10 +1858,7 @@ pub mod agent_status {
 
     impl<'a> ::capnp::traits::Imbue<'a> for Reader<'a> {
         fn imbue(&mut self, cap_table: &'a ::capnp::private::layout::CapTable) {
-            self.reader
-                .imbue(::capnp::private::layout::CapTableReader::from_ref(
-                    cap_table,
-                ))
+            self.reader.imbue(cap_table)
         }
     }
 
@@ -1983,10 +1968,7 @@ pub mod agent_status {
 
     impl<'a> ::capnp::traits::ImbueMut<'a> for Builder<'a> {
         fn imbue_mut(&mut self, cap_table: &'a mut ::capnp::private::layout::CapTable) {
-            self.builder
-                .imbue(::capnp::private::layout::CapTableBuilder::from_ref(
-                    cap_table,
-                ))
+            self.builder.imbue(cap_table)
         }
     }
 
@@ -2469,10 +2451,7 @@ pub mod seat_check {
 
     impl<'a> ::capnp::traits::Imbue<'a> for Reader<'a> {
         fn imbue(&mut self, cap_table: &'a ::capnp::private::layout::CapTable) {
-            self.reader
-                .imbue(::capnp::private::layout::CapTableReader::from_ref(
-                    cap_table,
-                ))
+            self.reader.imbue(cap_table)
         }
     }
 
@@ -2538,10 +2517,7 @@ pub mod seat_check {
 
     impl<'a> ::capnp::traits::ImbueMut<'a> for Builder<'a> {
         fn imbue_mut(&mut self, cap_table: &'a mut ::capnp::private::layout::CapTable) {
-            self.builder
-                .imbue(::capnp::private::layout::CapTableBuilder::from_ref(
-                    cap_table,
-                ))
+            self.builder.imbue(cap_table)
         }
     }
 
@@ -2812,10 +2788,7 @@ pub mod model_check {
 
     impl<'a> ::capnp::traits::Imbue<'a> for Reader<'a> {
         fn imbue(&mut self, cap_table: &'a ::capnp::private::layout::CapTable) {
-            self.reader
-                .imbue(::capnp::private::layout::CapTableReader::from_ref(
-                    cap_table,
-                ))
+            self.reader.imbue(cap_table)
         }
     }
 
@@ -2886,10 +2859,7 @@ pub mod model_check {
 
     impl<'a> ::capnp::traits::ImbueMut<'a> for Builder<'a> {
         fn imbue_mut(&mut self, cap_table: &'a mut ::capnp::private::layout::CapTable) {
-            self.builder
-                .imbue(::capnp::private::layout::CapTableBuilder::from_ref(
-                    cap_table,
-                ))
+            self.builder.imbue(cap_table)
         }
     }
 
@@ -3177,10 +3147,7 @@ pub mod path_check {
 
     impl<'a> ::capnp::traits::Imbue<'a> for Reader<'a> {
         fn imbue(&mut self, cap_table: &'a ::capnp::private::layout::CapTable) {
-            self.reader
-                .imbue(::capnp::private::layout::CapTableReader::from_ref(
-                    cap_table,
-                ))
+            self.reader.imbue(cap_table)
         }
     }
 
@@ -3257,10 +3224,7 @@ pub mod path_check {
 
     impl<'a> ::capnp::traits::ImbueMut<'a> for Builder<'a> {
         fn imbue_mut(&mut self, cap_table: &'a mut ::capnp::private::layout::CapTable) {
-            self.builder
-                .imbue(::capnp::private::layout::CapTableBuilder::from_ref(
-                    cap_table,
-                ))
+            self.builder.imbue(cap_table)
         }
     }
 
@@ -3571,10 +3535,7 @@ pub mod shell_check {
 
     impl<'a> ::capnp::traits::Imbue<'a> for Reader<'a> {
         fn imbue(&mut self, cap_table: &'a ::capnp::private::layout::CapTable) {
-            self.reader
-                .imbue(::capnp::private::layout::CapTableReader::from_ref(
-                    cap_table,
-                ))
+            self.reader.imbue(cap_table)
         }
     }
 
@@ -3656,10 +3617,7 @@ pub mod shell_check {
 
     impl<'a> ::capnp::traits::ImbueMut<'a> for Builder<'a> {
         fn imbue_mut(&mut self, cap_table: &'a mut ::capnp::private::layout::CapTable) {
-            self.builder
-                .imbue(::capnp::private::layout::CapTableBuilder::from_ref(
-                    cap_table,
-                ))
+            self.builder.imbue(cap_table)
         }
     }
 
@@ -3993,10 +3951,7 @@ pub mod path_probe {
 
     impl<'a> ::capnp::traits::Imbue<'a> for Reader<'a> {
         fn imbue(&mut self, cap_table: &'a ::capnp::private::layout::CapTable) {
-            self.reader
-                .imbue(::capnp::private::layout::CapTableReader::from_ref(
-                    cap_table,
-                ))
+            self.reader.imbue(cap_table)
         }
     }
 
@@ -4082,10 +4037,7 @@ pub mod path_probe {
 
     impl<'a> ::capnp::traits::ImbueMut<'a> for Builder<'a> {
         fn imbue_mut(&mut self, cap_table: &'a mut ::capnp::private::layout::CapTable) {
-            self.builder
-                .imbue(::capnp::private::layout::CapTableBuilder::from_ref(
-                    cap_table,
-                ))
+            self.builder.imbue(cap_table)
         }
     }
 
@@ -4432,10 +4384,7 @@ pub mod shell_view {
 
     impl<'a> ::capnp::traits::Imbue<'a> for Reader<'a> {
         fn imbue(&mut self, cap_table: &'a ::capnp::private::layout::CapTable) {
-            self.reader
-                .imbue(::capnp::private::layout::CapTableReader::from_ref(
-                    cap_table,
-                ))
+            self.reader.imbue(cap_table)
         }
     }
 
@@ -4524,10 +4473,7 @@ pub mod shell_view {
 
     impl<'a> ::capnp::traits::ImbueMut<'a> for Builder<'a> {
         fn imbue_mut(&mut self, cap_table: &'a mut ::capnp::private::layout::CapTable) {
-            self.builder
-                .imbue(::capnp::private::layout::CapTableBuilder::from_ref(
-                    cap_table,
-                ))
+            self.builder.imbue(cap_table)
         }
     }
 
@@ -4897,10 +4843,7 @@ pub mod risk_check {
 
     impl<'a> ::capnp::traits::Imbue<'a> for Reader<'a> {
         fn imbue(&mut self, cap_table: &'a ::capnp::private::layout::CapTable) {
-            self.reader
-                .imbue(::capnp::private::layout::CapTableReader::from_ref(
-                    cap_table,
-                ))
+            self.reader.imbue(cap_table)
         }
     }
 
@@ -4977,10 +4920,7 @@ pub mod risk_check {
 
     impl<'a> ::capnp::traits::ImbueMut<'a> for Builder<'a> {
         fn imbue_mut(&mut self, cap_table: &'a mut ::capnp::private::layout::CapTable) {
-            self.builder
-                .imbue(::capnp::private::layout::CapTableBuilder::from_ref(
-                    cap_table,
-                ))
+            self.builder.imbue(cap_table)
         }
     }
 
@@ -5401,10 +5341,7 @@ pub mod audio_check {
 
     impl<'a> ::capnp::traits::Imbue<'a> for Reader<'a> {
         fn imbue(&mut self, cap_table: &'a ::capnp::private::layout::CapTable) {
-            self.reader
-                .imbue(::capnp::private::layout::CapTableReader::from_ref(
-                    cap_table,
-                ))
+            self.reader.imbue(cap_table)
         }
     }
 
@@ -5471,10 +5408,7 @@ pub mod audio_check {
 
     impl<'a> ::capnp::traits::ImbueMut<'a> for Builder<'a> {
         fn imbue_mut(&mut self, cap_table: &'a mut ::capnp::private::layout::CapTable) {
-            self.builder
-                .imbue(::capnp::private::layout::CapTableBuilder::from_ref(
-                    cap_table,
-                ))
+            self.builder.imbue(cap_table)
         }
     }
 
@@ -5746,10 +5680,7 @@ pub mod admit_seat {
 
     impl<'a> ::capnp::traits::Imbue<'a> for Reader<'a> {
         fn imbue(&mut self, cap_table: &'a ::capnp::private::layout::CapTable) {
-            self.reader
-                .imbue(::capnp::private::layout::CapTableReader::from_ref(
-                    cap_table,
-                ))
+            self.reader.imbue(cap_table)
         }
     }
 
@@ -5820,10 +5751,7 @@ pub mod admit_seat {
 
     impl<'a> ::capnp::traits::ImbueMut<'a> for Builder<'a> {
         fn imbue_mut(&mut self, cap_table: &'a mut ::capnp::private::layout::CapTable) {
-            self.builder
-                .imbue(::capnp::private::layout::CapTableBuilder::from_ref(
-                    cap_table,
-                ))
+            self.builder.imbue(cap_table)
         }
     }
 
@@ -6111,10 +6039,7 @@ pub mod admit_model {
 
     impl<'a> ::capnp::traits::Imbue<'a> for Reader<'a> {
         fn imbue(&mut self, cap_table: &'a ::capnp::private::layout::CapTable) {
-            self.reader
-                .imbue(::capnp::private::layout::CapTableReader::from_ref(
-                    cap_table,
-                ))
+            self.reader.imbue(cap_table)
         }
     }
 
@@ -6185,10 +6110,7 @@ pub mod admit_model {
 
     impl<'a> ::capnp::traits::ImbueMut<'a> for Builder<'a> {
         fn imbue_mut(&mut self, cap_table: &'a mut ::capnp::private::layout::CapTable) {
-            self.builder
-                .imbue(::capnp::private::layout::CapTableBuilder::from_ref(
-                    cap_table,
-                ))
+            self.builder.imbue(cap_table)
         }
     }
 
@@ -6476,10 +6398,7 @@ pub mod agent_query {
 
     impl<'a> ::capnp::traits::Imbue<'a> for Reader<'a> {
         fn imbue(&mut self, cap_table: &'a ::capnp::private::layout::CapTable) {
-            self.reader
-                .imbue(::capnp::private::layout::CapTableReader::from_ref(
-                    cap_table,
-                ))
+            self.reader.imbue(cap_table)
         }
     }
 
@@ -6539,10 +6458,7 @@ pub mod agent_query {
 
     impl<'a> ::capnp::traits::ImbueMut<'a> for Builder<'a> {
         fn imbue_mut(&mut self, cap_table: &'a mut ::capnp::private::layout::CapTable) {
-            self.builder
-                .imbue(::capnp::private::layout::CapTableBuilder::from_ref(
-                    cap_table,
-                ))
+            self.builder.imbue(cap_table)
         }
     }
 
@@ -6787,10 +6703,7 @@ pub mod reload_shell_pack {
 
     impl<'a> ::capnp::traits::Imbue<'a> for Reader<'a> {
         fn imbue(&mut self, cap_table: &'a ::capnp::private::layout::CapTable) {
-            self.reader
-                .imbue(::capnp::private::layout::CapTableReader::from_ref(
-                    cap_table,
-                ))
+            self.reader.imbue(cap_table)
         }
     }
 
@@ -6850,10 +6763,7 @@ pub mod reload_shell_pack {
 
     impl<'a> ::capnp::traits::ImbueMut<'a> for Builder<'a> {
         fn imbue_mut(&mut self, cap_table: &'a mut ::capnp::private::layout::CapTable) {
-            self.builder
-                .imbue(::capnp::private::layout::CapTableBuilder::from_ref(
-                    cap_table,
-                ))
+            self.builder.imbue(cap_table)
         }
     }
 
@@ -7132,8 +7042,27 @@ pub mod policyd {
             crate::policy_capnp::policyd::status_params::Owned,
             crate::policy_capnp::policyd_status::Owned,
         > {
-            self.client
-                .new_call(_private::TYPE_ID, 0, ::core::option::Option::None)
+            self.client.new_call(
+                _private::TYPE_ID,
+                0,
+                ::core::option::Option::Some(::capnp::MessageSize::words(0)),
+            )
+        }
+        /// Creates a request with an allocation hint for its first segment.
+        /// Use the estimated size of the params struct and its contents (as returned by
+        /// `total_size()`), excluding RPC overhead. The message can grow beyond the hint.
+        pub fn status_request_with_size_hint(
+            &self,
+            size_hint: ::capnp::MessageSize,
+        ) -> ::capnp::capability::Request<
+            crate::policy_capnp::policyd::status_params::Owned,
+            crate::policy_capnp::policyd_status::Owned,
+        > {
+            self.client.new_call(
+                _private::TYPE_ID,
+                0,
+                ::core::option::Option::Some(size_hint),
+            )
         }
         pub fn check_seat_request(
             &self,
@@ -7144,6 +7073,22 @@ pub mod policyd {
             self.client
                 .new_call(_private::TYPE_ID, 1, ::core::option::Option::None)
         }
+        /// Creates a request with an allocation hint for its first segment.
+        /// Use the estimated size of the params struct and its contents (as returned by
+        /// `total_size()`), excluding RPC overhead. The message can grow beyond the hint.
+        pub fn check_seat_request_with_size_hint(
+            &self,
+            size_hint: ::capnp::MessageSize,
+        ) -> ::capnp::capability::Request<
+            crate::policy_capnp::seat_check::Owned,
+            crate::policy_capnp::policy_decision::Owned,
+        > {
+            self.client.new_call(
+                _private::TYPE_ID,
+                1,
+                ::core::option::Option::Some(size_hint),
+            )
+        }
         pub fn check_model_request(
             &self,
         ) -> ::capnp::capability::Request<
@@ -7152,6 +7097,22 @@ pub mod policyd {
         > {
             self.client
                 .new_call(_private::TYPE_ID, 2, ::core::option::Option::None)
+        }
+        /// Creates a request with an allocation hint for its first segment.
+        /// Use the estimated size of the params struct and its contents (as returned by
+        /// `total_size()`), excluding RPC overhead. The message can grow beyond the hint.
+        pub fn check_model_request_with_size_hint(
+            &self,
+            size_hint: ::capnp::MessageSize,
+        ) -> ::capnp::capability::Request<
+            crate::policy_capnp::model_check::Owned,
+            crate::policy_capnp::policy_decision::Owned,
+        > {
+            self.client.new_call(
+                _private::TYPE_ID,
+                2,
+                ::core::option::Option::Some(size_hint),
+            )
         }
         pub fn check_path_request(
             &self,
@@ -7162,6 +7123,22 @@ pub mod policyd {
             self.client
                 .new_call(_private::TYPE_ID, 3, ::core::option::Option::None)
         }
+        /// Creates a request with an allocation hint for its first segment.
+        /// Use the estimated size of the params struct and its contents (as returned by
+        /// `total_size()`), excluding RPC overhead. The message can grow beyond the hint.
+        pub fn check_path_request_with_size_hint(
+            &self,
+            size_hint: ::capnp::MessageSize,
+        ) -> ::capnp::capability::Request<
+            crate::policy_capnp::path_check::Owned,
+            crate::policy_capnp::policy_decision::Owned,
+        > {
+            self.client.new_call(
+                _private::TYPE_ID,
+                3,
+                ::core::option::Option::Some(size_hint),
+            )
+        }
         pub fn check_shell_request(
             &self,
         ) -> ::capnp::capability::Request<
@@ -7170,6 +7147,22 @@ pub mod policyd {
         > {
             self.client
                 .new_call(_private::TYPE_ID, 4, ::core::option::Option::None)
+        }
+        /// Creates a request with an allocation hint for its first segment.
+        /// Use the estimated size of the params struct and its contents (as returned by
+        /// `total_size()`), excluding RPC overhead. The message can grow beyond the hint.
+        pub fn check_shell_request_with_size_hint(
+            &self,
+            size_hint: ::capnp::MessageSize,
+        ) -> ::capnp::capability::Request<
+            crate::policy_capnp::shell_check::Owned,
+            crate::policy_capnp::policy_decision::Owned,
+        > {
+            self.client.new_call(
+                _private::TYPE_ID,
+                4,
+                ::core::option::Option::Some(size_hint),
+            )
         }
         pub fn check_risk_request(
             &self,
@@ -7180,6 +7173,22 @@ pub mod policyd {
             self.client
                 .new_call(_private::TYPE_ID, 5, ::core::option::Option::None)
         }
+        /// Creates a request with an allocation hint for its first segment.
+        /// Use the estimated size of the params struct and its contents (as returned by
+        /// `total_size()`), excluding RPC overhead. The message can grow beyond the hint.
+        pub fn check_risk_request_with_size_hint(
+            &self,
+            size_hint: ::capnp::MessageSize,
+        ) -> ::capnp::capability::Request<
+            crate::policy_capnp::risk_check::Owned,
+            crate::policy_capnp::policy_decision::Owned,
+        > {
+            self.client.new_call(
+                _private::TYPE_ID,
+                5,
+                ::core::option::Option::Some(size_hint),
+            )
+        }
         pub fn admit_seat_request(
             &self,
         ) -> ::capnp::capability::Request<
@@ -7188,6 +7197,22 @@ pub mod policyd {
         > {
             self.client
                 .new_call(_private::TYPE_ID, 6, ::core::option::Option::None)
+        }
+        /// Creates a request with an allocation hint for its first segment.
+        /// Use the estimated size of the params struct and its contents (as returned by
+        /// `total_size()`), excluding RPC overhead. The message can grow beyond the hint.
+        pub fn admit_seat_request_with_size_hint(
+            &self,
+            size_hint: ::capnp::MessageSize,
+        ) -> ::capnp::capability::Request<
+            crate::policy_capnp::admit_seat::Owned,
+            crate::policy_capnp::policy_decision::Owned,
+        > {
+            self.client.new_call(
+                _private::TYPE_ID,
+                6,
+                ::core::option::Option::Some(size_hint),
+            )
         }
         pub fn admit_model_request(
             &self,
@@ -7198,6 +7223,22 @@ pub mod policyd {
             self.client
                 .new_call(_private::TYPE_ID, 7, ::core::option::Option::None)
         }
+        /// Creates a request with an allocation hint for its first segment.
+        /// Use the estimated size of the params struct and its contents (as returned by
+        /// `total_size()`), excluding RPC overhead. The message can grow beyond the hint.
+        pub fn admit_model_request_with_size_hint(
+            &self,
+            size_hint: ::capnp::MessageSize,
+        ) -> ::capnp::capability::Request<
+            crate::policy_capnp::admit_model::Owned,
+            crate::policy_capnp::policy_decision::Owned,
+        > {
+            self.client.new_call(
+                _private::TYPE_ID,
+                7,
+                ::core::option::Option::Some(size_hint),
+            )
+        }
         pub fn agent_status_request(
             &self,
         ) -> ::capnp::capability::Request<
@@ -7206,6 +7247,22 @@ pub mod policyd {
         > {
             self.client
                 .new_call(_private::TYPE_ID, 8, ::core::option::Option::None)
+        }
+        /// Creates a request with an allocation hint for its first segment.
+        /// Use the estimated size of the params struct and its contents (as returned by
+        /// `total_size()`), excluding RPC overhead. The message can grow beyond the hint.
+        pub fn agent_status_request_with_size_hint(
+            &self,
+            size_hint: ::capnp::MessageSize,
+        ) -> ::capnp::capability::Request<
+            crate::policy_capnp::agent_query::Owned,
+            crate::policy_capnp::agent_status::Owned,
+        > {
+            self.client.new_call(
+                _private::TYPE_ID,
+                8,
+                ::core::option::Option::Some(size_hint),
+            )
         }
         pub fn reload_shell_pack_request(
             &self,
@@ -7216,6 +7273,22 @@ pub mod policyd {
             self.client
                 .new_call(_private::TYPE_ID, 9, ::core::option::Option::None)
         }
+        /// Creates a request with an allocation hint for its first segment.
+        /// Use the estimated size of the params struct and its contents (as returned by
+        /// `total_size()`), excluding RPC overhead. The message can grow beyond the hint.
+        pub fn reload_shell_pack_request_with_size_hint(
+            &self,
+            size_hint: ::capnp::MessageSize,
+        ) -> ::capnp::capability::Request<
+            crate::policy_capnp::reload_shell_pack::Owned,
+            crate::policy_capnp::policy_decision::Owned,
+        > {
+            self.client.new_call(
+                _private::TYPE_ID,
+                9,
+                ::core::option::Option::Some(size_hint),
+            )
+        }
         pub fn check_audio_request(
             &self,
         ) -> ::capnp::capability::Request<
@@ -7224,6 +7297,22 @@ pub mod policyd {
         > {
             self.client
                 .new_call(_private::TYPE_ID, 10, ::core::option::Option::None)
+        }
+        /// Creates a request with an allocation hint for its first segment.
+        /// Use the estimated size of the params struct and its contents (as returned by
+        /// `total_size()`), excluding RPC overhead. The message can grow beyond the hint.
+        pub fn check_audio_request_with_size_hint(
+            &self,
+            size_hint: ::capnp::MessageSize,
+        ) -> ::capnp::capability::Request<
+            crate::policy_capnp::audio_check::Owned,
+            crate::policy_capnp::policy_decision::Owned,
+        > {
+            self.client.new_call(
+                _private::TYPE_ID,
+                10,
+                ::core::option::Option::Some(size_hint),
+            )
         }
     }
     pub trait Server: 'static {
@@ -7574,10 +7663,7 @@ pub mod policyd {
 
         impl<'a> ::capnp::traits::Imbue<'a> for Reader<'a> {
             fn imbue(&mut self, cap_table: &'a ::capnp::private::layout::CapTable) {
-                self.reader
-                    .imbue(::capnp::private::layout::CapTableReader::from_ref(
-                        cap_table,
-                    ))
+                self.reader.imbue(cap_table)
             }
         }
 
@@ -7628,10 +7714,7 @@ pub mod policyd {
 
         impl<'a> ::capnp::traits::ImbueMut<'a> for Builder<'a> {
             fn imbue_mut(&mut self, cap_table: &'a mut ::capnp::private::layout::CapTable) {
-                self.builder
-                    .imbue(::capnp::private::layout::CapTableBuilder::from_ref(
-                        cap_table,
-                    ))
+                self.builder.imbue(cap_table)
             }
         }
 

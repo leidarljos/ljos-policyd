@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "capnp"
-version = "0.27.2"
+version = "0.28.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93f7ce2b1b49d58b2b754f9146ef07e3244f9b67e7563bc1292fbd5f01b142f0"
+checksum = "cbf2df5db1760ea8ca173720f3363ae7cf64294f9216faf6f6b0b8aee5f0cefb"
 dependencies = [
  "embedded-io",
 ]
