@@ -19,6 +19,9 @@ def main() -> int:
         f = src / name
         if f.is_file():
             shutil.copy2(f, out / name)
+    extra_dir = src / "_extra"
+    if extra_dir.is_dir():
+        shutil.copytree(extra_dir, out, dirs_exist_ok=True)
     urls = []
     for html_file in sorted(out.rglob("*.html")):
         rel = html_file.relative_to(out).as_posix()
