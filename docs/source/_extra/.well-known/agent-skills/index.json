@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+  "skills": [
+    {
+      "name": "ljos-policyd-docs",
+      "type": "skill-md",
+      "description": "Look up ljos-policyd command guard rules, seat policy checks, and CLI documentation.",
+      "url": "https://leidarljos.github.io/ljos-policyd/.well-known/agent-skills/ljos-policyd-docs/SKILL.md",
+      "digest": "sha256:2f70085b3980caff4c49a9b81839784b1ee9fd3d730fb31052c6d30cf05ba634"
+    }
+  ]
+}

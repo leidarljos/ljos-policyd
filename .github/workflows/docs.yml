@@ -3,11 +3,11 @@ name: docs
 on:
   push:
     branches: [main]
-    paths: ["docs/**", ".github/workflows/docs.yml", ".impeccable/**"]
+    paths: ["docs/**", "scripts/stage_docs_seo.py", ".github/workflows/docs.yml", ".impeccable/**"]
   # A pull request builds the docs and checks them; it never publishes.
   pull_request:
     branches: [main, develop]
-    paths: ["docs/**", ".github/workflows/docs.yml", ".impeccable/**"]
+    paths: ["docs/**", "scripts/stage_docs_seo.py", ".github/workflows/docs.yml", ".impeccable/**"]
   workflow_dispatch:
 
 permissions:
@@ -55,6 +55,7 @@ jobs:
         if: github.event_name != 'pull_request'
         with:
           path: docs/build
+          include-hidden-files: true
   deploy:
     needs: build
     if: github.event_name != 'pull_request'

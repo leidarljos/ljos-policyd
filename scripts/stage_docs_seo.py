@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+import shutil
 import sys
 import xml.etree.ElementTree as ET
 
@@ -33,6 +34,9 @@ def main() -> int:
     (out / "robots.txt").write_text(robots, encoding="utf-8")
     (out / "llms.txt").write_text(index, encoding="utf-8")
     (out / "llms-full.txt").write_text(full_text(src, index, base), encoding="utf-8")
+    extra_dir = src / "_extra"
+    if extra_dir.is_dir():
+        shutil.copytree(extra_dir, out, dirs_exist_ok=True)
     urls = []
     for html_file in sorted(out.rglob("*.html")):
         rel = html_file.relative_to(out).as_posix()
